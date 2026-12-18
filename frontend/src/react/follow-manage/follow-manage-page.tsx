@@ -16,10 +16,13 @@
  * 行之间也只用分隔线，不各自套框；字号只取 BoardUI 排好的那几档 token。 */
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { RiRssLine } from '@remixicon/react';
 
 import { resolveFollowSort } from '../../follow-sort';
+import { errorMessage } from '../../api';
 import type { FollowManageProps } from '../bundle';
 import { Note } from '../components/note';
+import { EmptyState } from '../components/empty-state';
 import { Page } from '../components/page';
 import { SortableBoardTabs } from '../components/navigation-order';
 import { STAT_STRIP_SIX } from '../components/stat-card';
@@ -27,8 +30,9 @@ import { ExternalLink } from '../settings/section';
 import { AddSource } from './add-source';
 import { AddFeed } from './add-feed';
 import { AliasManager } from './alias-manager';
-import { ButtonLink } from '@/components/base/buttons/button';
+import { Button, ButtonLink } from '@/components/base/buttons/button';
 import { FeedSources } from './feed-sources';
+import { followListSurfaceSkeleton } from '../../board-skeleton';
 import {
   credentialDone, DEFAULT_SORT, FEEDS_KEY, fetchCredentials, fetchFeeds, fetchFollow, FOLLOW_CREDENTIALS_KEY,
   FOLLOW_MANAGE_KEY, groupByAuthor, isBroken, isLayout, keepSelected, pageSizeOf,
@@ -59,7 +63,7 @@ export function FollowManagePage(props: FollowManageProps) {
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set<number>());
   const [feedSelected, setFeedSelected] = useState<ReadonlySet<number>>(new Set<number>());
   /* 关注列表与订阅源的勾选接右上角多选开关：勾了就进入多选，点开关退出时两份都清空。 */
-  usePageSelection(() => { setSelected(new Set<number>()); setFeedSelected(new Set<number>()) });
+  const selecting = usePageSelection(() => { setSelected(new Set<number>()); setFeedSelected(new Set<number>()) });
   useEffect(() => { if (selected.size || feedSelected.size) enterPageSelection() }, [selected, feedSelected]);
 
   const follow = useQuery({ queryKey: FOLLOW_MANAGE_KEY, queryFn: ({ signal }) => fetchFollow(signal) });
@@ -101,6 +105,18 @@ export function FollowManagePage(props: FollowManageProps) {
   /* 按人数：一位女优常有本名页和旧艺名页两条源，订的是她这个人。没挂人物的源各算一位。 */
   const subscribed = new Set((feeds.data?.sources || []).map(
     (source) => source.entity_id ?? `source-${source.id}`)).size;
+  const empty = Boolean(follow.data && feeds.data && !sources.length && !subscribed);
+  /* 读数卡点进本页的清单：先回到「关注列表」页签，等它画出来再滚过去，焦点跟着过去。 */
+  const openList = (id: string) => {
+    if (tab !== 'list') { setTab('list'); go({ tab: 'list' }) }
+    requestAnimationFrame(() => {
+      const target = document.getElementById(id);
+      if (!target) return;
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+      target.focus({ preventScroll: true });
+    });
+  };
 
   return (
     <Page>
@@ -117,12 +133,16 @@ export function FollowManagePage(props: FollowManageProps) {
 
       {/* 前四张是关注，后两张是 JAV 订阅源：订了几位、拉回来的新作还有几条没看。 */}
       <div className={STAT_STRIP_SIX} aria-label={t('follow:followManagePage.overview')}>
-        <MeasuredReading field="creators" figure={follow.data ? groups.length : undefined} failed={follow.isError} />
-        <MeasuredReading field="enabled" figure={follow.data ? enabled : undefined} total={sources.length} failed={follow.isError} />
-        <MeasuredReading field="failed" figure={follow.data ? broken : undefined} failed={follow.isError} />
-        <MeasuredReading field="updates" figure={follow.data ? data.counts?.new || 0 : undefined} failed={follow.isError} />
-        <MeasuredReading field="subscriptions" figure={feeds.data ? subscribed : undefined} failed={feeds.isError} />
-        <MeasuredReading field="releases" figure={feeds.data ? feeds.data.unread || 0 : undefined} failed={feeds.isError} />
+        <MeasuredReading field="creators" accent={0} figure={follow.data ? groups.length : undefined} failed={follow.isError}
+          onOpen={() => openList('follow-source-list')} />
+        <MeasuredReading field="enabled" accent={1} figure={follow.data ? enabled : undefined} total={sources.length} failed={follow.isError}
+          onOpen={() => openList('follow-source-list')} />
+        <MeasuredReading field="failed" accent={3} figure={follow.data ? broken : undefined} failed={follow.isError}
+          onOpen={() => openList('follow-source-list')} />
+        <MeasuredReading field="updates" accent={2} figure={follow.data ? data.counts?.new || 0 : undefined} failed={follow.isError} href="/follow" />
+        <MeasuredReading field="subscriptions" accent={4} figure={feeds.data ? subscribed : undefined} failed={feeds.isError}
+          onOpen={() => openList('follow-feed-list')} />
+        <MeasuredReading field="releases" accent={0} figure={feeds.data ? feeds.data.unread || 0 : undefined} failed={feeds.isError} href="/jav" />
       </div>
 
       <div className="flex flex-col gap-6">
@@ -135,13 +155,21 @@ export function FollowManagePage(props: FollowManageProps) {
         </div>
 
         {tab === 'list' ? <div role="tabpanel" id="follow-panel-list" aria-labelledby="follow-tab-list" className="flex flex-col gap-4">
-          <FeedSources readOnly={readOnly} toast={toast}
-            onAdd={() => { setTab('add'); go({ tab: 'add' }) }}
-            selection={{ ids: feedSelected, onChange: setFeedSelected, onActivate: () => setSelected(new Set()) }} />
-          {follow.data ? <SourceList data={data} sort={sort} dir={dir} page={page} layout={layout}
-            pageSize={pageSize} selected={selected} readOnly={readOnly} toast={toast}
+          {empty ? <EmptyState icon={RiRssLine} title={t('follow:sourceList.empty')}
+            actions={!readOnly ? <Button variant="primary" size="small" onClick={() => {
+              setTab('add'); go({ tab: 'add' });
+            }}>{t('follow:followFeed.addFollow')}</Button> : undefined}>
+            {t('follow:followManagePage.emptyBody')}
+          </EmptyState> : null}
+          {/* 订阅读数负责反馈首次等待，确认有订阅或读取失败后才显示订阅区。 */}
+          {!empty && (subscribed > 0 || feeds.isError) ? <div id="follow-feed-list" tabIndex={-1} className="scroll-mt-20 outline-none">
+            <FeedSources readOnly={readOnly} toast={toast}
+              selection={{ ids: feedSelected, onChange: setFeedSelected, onActivate: () => setSelected(new Set()) }} />
+          </div> : null}
+          <div id="follow-source-list" tabIndex={-1} className="scroll-mt-20 outline-none">
+          {follow.data ? sources.length > 0 && <SourceList data={data} sort={sort} dir={dir} page={page} layout={layout}
+            pageSize={pageSize} selected={selected} selecting={selecting} readOnly={readOnly} toast={toast}
             openFollow={openFollow}
-            onAdd={() => { setTab('add'); go({ tab: 'add' }) }}
             onSort={(nextSort, nextDir) => {
               setSort(nextSort);
               setDir(nextDir);
@@ -150,26 +178,42 @@ export function FollowManagePage(props: FollowManageProps) {
             }}
             onPage={(next) => { setPage(next); go({ page: next }) }}
             onSelected={(next) => { setSelected(next); setFeedSelected(new Set()) }}
-            onLayout={(next) => {
+            onLayout={(next, nextPage) => {
               setLayout(next);
-              setPage(1);
               savePreference({ layout: next });
-              go({ page: 1 });
+              /* 换算出的页码与当前相同时不动地址栏：同一地址再走一次路由，壳会当作重新进入这一页，
+                 按存下的偏好把视图还原回去。 */
+              if (nextPage !== page) {
+                setPage(nextPage);
+                go({ page: nextPage });
+              }
             }}
             onPageSize={(next) => {
               setPageSize(next);
               setPage(1);
               savePreference({ pageSize: next });
               go({ page: 1 });
-            }} /> : follow.isError ? <Note tone="error">{t('follow:followManagePage.listFailed')}</Note>
-            : <div role="status" aria-label={t('follow:followManagePage.listLoading')} data-skeleton="" className="skeleton-sheen h-32 rounded-lg" />}
+            }} /> : follow.isError ? <Note tone="error" title={t('follow:followManagePage.listFailed')}
+              action={<Button variant="secondary" size="small" onClick={() => void follow.refetch()}>{t('catalog:shared.retryNow')}</Button>}>
+              {errorMessage(follow.error)}</Note>
+            : <div role="status" aria-label={t('follow:followManagePage.listLoading')} data-skeleton="">
+              <div aria-hidden="true" inert dangerouslySetInnerHTML={{ __html: followListSurfaceSkeleton({ followLayout: layout, followSort: sort, followDir: dir, followPageSize: pageSize }) }} />
+            </div>}
+          </div>
         </div> : null}
 
         {tab === 'add' ? <div role="tabpanel" id="follow-panel-add" aria-labelledby="follow-tab-add" className="flex flex-col gap-8">
           {credentials.data && follow.data ? <AddSource data={data} credentials={creds} readOnly={readOnly} toast={toast} />
-            : credentials.isError || follow.isError ? <Note tone="error">{t('follow:followManagePage.credentialsFailed')}</Note>
+            : credentials.isError || follow.isError ? <>
+              {credentials.isError ? <Note tone="error" title={t('follow:followManagePage.credentialsFailed')}
+                action={<Button variant="secondary" size="small" onClick={() => void credentials.refetch()}>{t('catalog:shared.retryNow')}</Button>}>
+                {errorMessage(credentials.error)}</Note> : null}
+              {follow.isError ? <Note tone="error" title={t('follow:followManagePage.listFailed')}
+                action={<Button variant="secondary" size="small" onClick={() => void follow.refetch()}>{t('catalog:shared.retryNow')}</Button>}>
+                {errorMessage(follow.error)}</Note> : null}
+            </>
             : <div role="status" aria-label={t('follow:followManagePage.credentialsLoading')} data-skeleton="" className="skeleton-sheen h-32 rounded-lg" />}
-          <AddFeed readOnly={readOnly} toast={toast}
+          <AddFeed readOnly={readOnly} toast={toast} initialName={new URLSearchParams(location.search).get('performer') || ''}
             onAdded={() => { void feeds.refetch(); setTab('list'); go({ tab: 'list' }) }} />
           {follow.data ? <AliasManager groups={data.author_aliases || []} readOnly={readOnly} toast={toast}
             suggestions={data.alias_suggestions || []} sources={data.sources} /> : null}

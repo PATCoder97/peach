@@ -1,5 +1,6 @@
 {
   "configurationSections": {
+    "ai": "Kết nối AI",
     "diagnostics": "Chẩn đoán hệ thống",
     "downloads": "Kênh tải xuống",
     "feeds": "Nguồn và đăng ký",
@@ -15,7 +16,8 @@
     "minimumLabel": "Tối thiểu (phút)",
     "minutes_one": "{{count, number}} phút",
     "minutes_other": "{{count, number}} phút",
-    "noLimit": "Không giới hạn"
+    "noLimit": "Không giới hạn",
+    "range": "Phạm vi thời lượng (phút)"
   },
   "favoritesTabs": {
     "agencies": "Công ty quản lý",
@@ -33,6 +35,7 @@
     "collection": "Bộ sưu tập",
     "discover": "Khám phá",
     "newReleases": "Tác phẩm mới",
+    "online": "Danh mục trực tuyến",
     "wanted": "Muốn xem"
   },
   "manage": {

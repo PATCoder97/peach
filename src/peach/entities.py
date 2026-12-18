@@ -81,13 +81,15 @@ def studio_identity_ids(connection: Connection, name: str) -> set[int]:
         "WHERE e.kind='studio'") if studio_name_key(spelling) == key}
 
 
-def _ingest_name_id(connection: Connection, kind: str, name: str) -> int | None:
+def _ingest_name_id(connection: Connection, kind: str, name: str, *, match_aliases: bool = True) -> int | None:
     """入库名称先取精确规范名，再取唯一的登记身份。"""
     normalized = normalize_entity_name(name)
     exact = connection.execute("SELECT id FROM entity WHERE kind=? AND normalized_name=?",
                                (kind, normalized)).fetchone()
     if exact:
         return int(exact[0])
+    if not match_aliases:
+        return None
     if kind == 'studio':
         matches = studio_identity_ids(connection, name)
     elif kind in PERSON_ENTITY_KINDS or kind == 'tag':
@@ -453,6 +455,9 @@ def merge_entity(
     合并是不可逆的，只应在人工确认两个实体确为同一身份后调用——典型场景是
     同一位女优的旧艺名与现用艺名各自成了一个实体。
 
+    连接默认 `foreign_keys=OFF`，库不会级联，所以每张子表迁完都在这里显式 DELETE，否则留下孤儿行；
+    迁移条数读 `SELECT changes()`，不用连接累计的 `total_changes`，后者会把之前的写入一起算进来。
+
     `entity_external_ref` 的引用整批跟着走，同一个站点下的多条也一样（0032）：一位女优
     在 javdb 有两个演员页是常事，两边挂的作品不同，丢掉一条就少一个能点进去的页面。
     `UPDATE OR IGNORE` 与 `dropped_refs` 留作安全网，迁不动的条数在返回值里报告。
@@ -574,6 +579,11 @@ def merge_entity(
     connection.execute(
         "UPDATE feed_source SET entity_id=? WHERE entity_id=?", (target_id, source_id))
     moved["feeds"] = connection.execute("SELECT changes()").fetchone()[0]
+    if target_kind == "performer" and connection.execute(
+            "SELECT id FROM entity WHERE id=? AND json_extract(metadata_json,'$.user_feed_page_selection')=1",
+            (source_id,)).fetchone():
+        from .feeds import set_manual_pages
+        set_manual_pages(connection, target_id, True)
     connection.execute(
         "INSERT OR IGNORE INTO feed_discovery_entity(discovery_id,entity_id)"
         " SELECT discovery_id,? FROM feed_discovery_entity WHERE entity_id=?",
@@ -756,9 +766,11 @@ def upsert_asset_entity(
     external_provider: str | None = None, external_id: str | int | None = None,
     metadata: dict | None = None, now: str | None = None,
     update_entity_metadata: bool = True,
+    preserve_tag_name: bool = False,
 ) -> int | None:
     """写入规范实体关系；调用方负责事务和兼容投影。"""
-    canonical = canonicalize_entity_name(kind, name)
+    original_tag = kind == 'tag' and preserve_tag_name
+    canonical = strip_zero_width(name).strip() if original_tag else canonicalize_entity_name(kind, name)
     if kind == 'creator' and not source.startswith(('user:','review:')):
         selected = _creator_ingest_identity(connection,canonical,asset_id)
         if selected != canonical:
@@ -791,7 +803,7 @@ def upsert_asset_entity(
         ).fetchone()
         entity_id = int(matched[0]) if matched else None
     if entity_id is None:
-        entity_id = _ingest_name_id(connection, kind, canonical)
+        entity_id = _ingest_name_id(connection, kind, canonical, match_aliases=not original_tag)
     if entity_id is None:
         connection.execute(
             "INSERT INTO entity(kind,canonical_name,normalized_name,metadata_json,created_at,updated_at) "
@@ -835,7 +847,7 @@ def upsert_asset_entity(
                  last_synced_at=excluded.last_synced_at""",
             (entity_id, external_provider, kind, str(external_id), payload, stamp),
         )
-    if kind == 'tag':
+    if kind == 'tag' and not original_tag:
         from .tag_management import rewrite_tag_projection
         chosen = connection.execute('SELECT canonical_name FROM entity WHERE id=?', (entity_id,)).fetchone()[0]
         for spelling in dict.fromkeys([str(name or ''), canonical]):

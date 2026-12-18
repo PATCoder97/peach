@@ -1,6 +1,7 @@
 import { selectionSurface, selectionDock, setSelectionMode, toggleSelection as toggleSelected } from '../react/catalog-grid/selection-controller';
-import { JAV_SELECTION_EVENT, javSelectPage } from '../jav-controls';
-import { pageSelectionActive, togglePageSelection } from '../react/components/page-selection';
+import { javSelectPage, requestJavSelection } from '../jav-controls';
+import { enterPageSelection, pageSelectionActive, togglePageSelection } from '../react/components/page-selection';
+import { ENTER_SELECTION_EVENT } from '../selection';
 import { selectSurface } from '../shell';
 /* selection 域控制器：本域状态与动作，启动由 Application 的生命周期统一安装。 */
 import { loadCatalog, pushGridPage } from './catalog.js';
@@ -13,7 +14,8 @@ import { configureHoverPreview, releaseHoverPreviews } from './../card-art/hover
 import { $, api } from '../core';
 import { loadingState } from './loading.js';
 import { applicationEffects } from './effects';
-import { confirmModal, formModal, setActionBusy } from '../ui-kit';
+import { confirmModal, setActionBusy } from '../ui-kit';
+import { openBatchRegionDialog } from '../react/batch-dock/batch-region-dialog';
 import { reloadAfterWrite } from './layout.js';
 import { receiptsState } from './receipts.js';
 import { photoSize } from './../appearance/layout';
@@ -50,6 +52,18 @@ export function toggleSelection(id,range=false) {
     setSelectMode(true);
   }
 
+export function selectCardRectangle(ids,add) {
+  if(!selectMode&&!ids.length)return;
+  const follow=selectionSurface(location.pathname,location.search)==='follow';
+  const picks=follow?followSelected:selected;
+  if(!add)picks.clear();
+  for(const id of ids)picks.add(id);
+  const anchor=ids.at(-1)??null;
+  writeShell(follow?{followLastSelectedId:anchor}:{lastSelectedId:anchor});
+  if(selectMode)paintSelection();
+  else setSelectMode(true);
+}
+
 export function visibleFollowIds(){return [...document.querySelectorAll('[data-follow-list] > [data-follow-item]')]
   .map(card=>+card.dataset.followItem)}
 
@@ -73,15 +87,19 @@ function declaredConfirm(action,count){
 }
 
 export async function runCatalogBatch(operation,button){
+  if(!selected.size)return;
+  return runCatalogBatchFor(operation,[...selected],button,declaredAction(operation),()=>setSelectMode(false,true));
+}
+
+export async function runCatalogBatchFor(operation,ids,button,action=batchAction('catalog',operation),cleared=()=>{}){
   const done={like:'shell:batchCatalog.doneLike',seen:'shell:batchCatalog.doneSeen',later:'shell:batchCatalog.doneLater',dispose:'shell:batchCatalog.doneDispose',restore:'shell:batchCatalog.doneRestore',delete:'shell:batchCatalog.doneDelete'};
-  const ids=[...selected];if(!ids.length)return;
-  const action=declaredAction(operation);
+  if(!ids.length||!action)return;
   return confirmModal({...declaredConfirm(action,ids.length),onConfirm:async()=>{
   setActionBusy(button);
   try{const r=await api('/api/batch',{method:'POST',body:JSON.stringify({ids,operation})});
     if(r.blocked&&r.blocked.length)throw new Error(`${t('shell:trash.partlyPurged', { purged: r.purged, count: r.blocked.length })}\n`
       +r.blocked.slice(0,5).map(x=>t('shell:trash.blockedItem', { path: x.path, reason: x.reason })).join('\n'));
-    setSelectMode(false,true);await reloadAfterWrite();
+    cleared();await reloadAfterWrite();
     const inverse=operation==='dispose'?'restore':operation==='restore'?'dispose':
       ['like','seen','later'].includes(operation)?`revert-${operation}`:null;
     receiptsState.actionReceipt(t(done[operation], { count: ids.length }),{undo:action.reversal==='undo'&&inverse?async()=>{
@@ -102,27 +120,12 @@ export async function runCatalogBatch(operation,button){
 export async function pickBatchRegion(){
   const ids=[...selected];if(!ids.length)return;
   const {body}=declaredConfirm(declaredAction('region'),ids.length);
-  const modal=formModal({
-    title:t('shell:batchRegion.title'),
-    description:body,
-    body:`<div class="chips" role="group" aria-label="${t('navigation:sidebarFilters.region')}">`+selectionState.REGION_CHOICES.map(([key,label])=>
-      `<button type="button" class="chip" aria-pressed="false" data-region-pick="${key}">
-        <span class="chip-label">${label}</span></button>`).join('')+`</div>`,
-    confirmLabel:t('shell:batchRegion.title'),
-    confirmDisabled:true,
-    onConfirm:async()=>{
-      const picked=modal.dialog.querySelector('[data-region-pick][aria-pressed="true"]');
-      if(!picked)throw new Error(t('shell:batchRegion.pickFirst'));
-      await api('/api/batch',{method:'POST',
-        body:JSON.stringify({ids,operation:'region',region:picked.dataset.regionPick})});
-      return {region:picked.dataset.regionPick,label:picked.textContent.trim()};
+  const {confirmed,result}=await openBatchRegionDialog({description:body,
+    choices:selectionState.REGION_CHOICES.map(([key,label])=>({key,label})),
+    apply:async({key,label})=>{
+      await api('/api/batch',{method:'POST',body:JSON.stringify({ids,operation:'region',region:key})});
+      return {region:key,label};
     }});
-  modal.dialog.querySelectorAll('[data-region-pick]').forEach(chip=>applicationEffects.handler(chip, 'onclick', ()=>{
-    modal.dialog.querySelectorAll('[data-region-pick]').forEach(other=>
-      other.setAttribute('aria-pressed',String(other===chip)));
-    modal.confirmButton.disabled=false;
-  }));
-  const {confirmed,result}=await modal.done;
   if(!confirmed)return;
   setSelectMode(false,true);await reloadAfterWrite();
   receiptsState.actionReceipt(result.region==='none'
@@ -183,10 +186,16 @@ selectionState.batchDockProps = {count:0,context:'catalog',junkDismissed:false};
 selectionState.trashCount = null;
 selectionState.currentSelectSurface = ()=>selectionSurface(location.pathname,location.search);
 applicationEffects.handler($('#selectMode'), 'onclick', ()=>{
-  if(javSelectPage(location.pathname,location.search)){window.dispatchEvent(new Event(JAV_SELECTION_EVENT));return}
+  if(javSelectPage(location.pathname,location.search)){requestJavSelection(location.search);return}
   if(pageSelectionActive(location.pathname)){togglePageSelection();return}
   setSelectMode(!selectMode,!selectMode?false:true)
 });
+applicationEffects.listen(window, ENTER_SELECTION_EVENT, ()=>{
+  if(javSelectPage(location.pathname,location.search)){requestJavSelection(location.search,true);return}
+  if(pageSelectionActive(location.pathname)){enterPageSelection();return}
+  if(!selectMode)setSelectMode(true);
+});
+$('#selectMode').disabled=false;
 selectionState.REGION_CHOICES = [['jp',t('shell:region.japan')],['kr',t('shell:region.korea')],['cn',t('shell:region.china')],['west',t('shell:region.western')],
   ['other',t('shell:region.other')],['none',t('shell:region.clear')]];
 selectionState.BATCH_RUNNERS = {batch:runCatalogBatch,region:pickBatchRegion,follow:runFollowBatch,junk:runJunkBatch,

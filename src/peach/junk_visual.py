@@ -1,4 +1,7 @@
-"""九宫格的逐帧推广证据与本机派生缓存；识别仅在后台任务执行。"""
+"""九宫格的逐帧推广证据与本机派生缓存；识别仅在后台任务执行。
+
+二维码与文字识别不进列表请求的同步评分：识别依赖平台引擎，读图或识字失败会连带复核队列出错。
+"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -15,6 +18,7 @@ from PIL import Image
 from . import artifact_rules
 from .image_ocr import ImageReader, OcrUnavailable
 from .junk_words import VISUAL_PROMO_BRAND, VISUAL_PROMO_TERM
+from .migrations import readonly_uri
 from .platform import translate_ledger_path
 
 # 识别模型或判断规则变化时递增，使旧派生结果重新计算。
@@ -56,7 +60,7 @@ def current(row, entry) -> bool:
         return False
 
 
-def read(database, asset_id=None) -> dict[int, dict]:
+def read(database, asset_id=None, *, verdict=None) -> dict[int, dict]:
     path = cache_path(database)
     if not path.is_file():
         return {}
@@ -65,10 +69,13 @@ def read(database, asset_id=None) -> dict[int, dict]:
     if asset_id is not None:
         query += ' WHERE asset_id=?'
         values = (asset_id,)
+    elif verdict is not None:
+        query += ' WHERE verdict=?'
+        values = (verdict,)
     else:
         query += " WHERE verdict IN ('candidate','intro_only')"
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
+        with closing(sqlite3.connect(readonly_uri(path.resolve()), uri=True)) as connection:
             results = {}
             for asset_id, payload in connection.execute(query, values):
                 entry = json.loads(payload)
@@ -168,13 +175,22 @@ def preserves_intro(database, row) -> bool:
     return current(row, entry) and entry['verdict'] == 'intro_only'
 
 
+def _detect_qr(detector, tile, cv2, numpy):
+    try:
+        value, points, _ = detector.detectAndDecode(numpy.asarray(tile.convert('L')))
+    except cv2.error:
+        return None
+    return int(points is not None), [value] if value else []
+
+
 def analyse(database, row, reader: ImageReader, *, checkpoint=lambda: None) -> dict:
     """只读取已缓存的九宫格；完整结果绑定媒体与图像代际后保存。"""
     existing = read(database, row['id']).get(row['id'])
-    if current(row, existing):
+    if current(row, existing) and existing['verdict'] != 'incomplete':
         return existing
     try:
         import cv2
+        import numpy
     except ImportError as error:
         raise OcrUnavailable(error) from error
     source = _source(row)
@@ -196,14 +212,14 @@ def analyse(database, row, reader: ImageReader, *, checkpoint=lambda: None) -> d
                     path = Path(temporary) / f'{index}.png'
                     tile.save(path)
                     paths.append(path)
-                    pixels = cv2.imread(str(path))
-                    value, points, _ = detector.detectAndDecode(pixels)
-                    qr.append((int(points is not None), [value] if value else []))
+                    qr.append(_detect_qr(detector, tile, cv2, numpy))
                 checkpoint()
                 texts = reader.read(paths)
                 if len(texts) != FRAME_COUNT:
                     raise OcrUnavailable('OCR result has incomplete frame coverage')
-                frames = [frame_evidence(index, text, *qr[index]) for index, text in enumerate(texts)]
+                frames = [frame_evidence(index, text, *result)
+                          for index, (text, result) in enumerate(zip(texts, qr, strict=True))
+                          if result is not None]
     except cv2.error as error:
         raise OcrUnavailable(error) from error
     checkpoint()

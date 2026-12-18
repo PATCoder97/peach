@@ -1,25 +1,26 @@
-import { initialCatalogFilters, resetCatalogFilters, homeCatalogState, homePath as pathForCatalog, onlineDefaultLoc as defaultLocations, resolveSort, verticalRouting } from '../react/catalog-grid/catalog-state';
+import { CATALOG_ANY_FIELDS, CATALOG_ANY_KEYS, initialCatalogFilters, resetCatalogFilters, homeCatalogState, homePath as pathForCatalog, onlineDefaultLoc as defaultLocations, resolveSort, verticalRouting } from '../react/catalog-grid/catalog-state';
+import { isColumnRange, readColumnFilters } from '../column-filters';
 import { CatalogController } from '../react/catalog-grid/catalog-controller';
+import { catalogListScope, entityWorksListKey } from '../react/catalog-grid/catalog-grid';
 import { completeReveal } from '../react/components/server-path-dialog';
 import { nextRating, ratingStars } from '../react/components/rating-values';
 /* catalog 域控制器：本域状态与动作，启动由 Application 的生命周期统一安装。 */
 import { censorOn, preferencesState, refreshAll, replaceCatalogAddress, sidebarFacets, wireDrag } from './preferences.js';
-import { nextSortState } from './../sort-preferences';
-import { $, STATE_ROUTES, api, esc, firstGrapheme, isCatalogPath, leadingGraphemes } from '../core';
-import { barsContext, detailReturnBarsContext, notifyShell, pageOpens, runtimeConfigurable, selectMode, selected, state, writeShell } from './../shell/index';
+import { $, STATE_ROUTES, api, isCatalogPath, leadingGraphemes } from '../core';
+import { barsContext, detailReturnBarsContext, notifyShell, pageOpens, selectMode, selected, state, writeShell } from './../shell/index';
 import { receiptsState } from './receipts.js';
 import { fetchBars, fetchTopsPage } from './../catalog-bars';
 import { confirmModal, dissolveValue, fitSkeleton, wireHorizontalScroller } from '../ui-kit';
 import { navigationState, paintSidebar, syncNavigation } from './navigation.js';
 import { disposeStage, mediaState, openEditions, openItem, openMix, openParts, openTok } from './media.js';
 import { cardLayout, homeLayoutActive, javActive, layoutState, setHomeLayout, setJavLayout, showHomeSurfaces } from './layout.js';
-import { selectionState, setSelectMode, toggleSelection } from './selection.js';
+import { selectCardRectangle, selectionState, setSelectMode, toggleSelection } from './selection.js';
 import { javDisplayName, javTitleHtml } from '../core/jav-title';
 import { tagLabel } from '../core/tags';
+import { errorMessage } from '../api';
 import { PORTRAIT } from '../core/stored-values';
-import { entityDisplayName } from '../core/entity-names';
 import { loadStage, stageApi } from '../react/application-residents';
-import { currentBarsContext, entityState, openEntity, pushEntityPage, routeEntityPage, sortKeys } from './entity.js';
+import { currentBarsContext, entityPageEntry, entityState, openEntity, pushEntityPage, routeEntityPage, sortKeys } from './entity.js';
 import { applicationEffects } from './effects';
 import { managedEntry, managedTaken, openManagedRoute, releaseManagedRoute, updateManagedRoute } from './../history/managed';
 import { catalogFilterSkeletonHtml } from './../catalog-filter-skeleton';
@@ -27,14 +28,14 @@ import { catalogContentSkeletonHtml } from '../catalog-content-skeleton';
 import { discoveryGridSkeletonHtml, junkContentSkeletonHtml } from '../queue-skeleton';
 import { catalogView } from '../react/catalog-grid/catalog-view';
 import { JAV_LAYOUTS, cardRatio, gridLayout, javLayout } from './../appearance/layout';
-import { entityFaceImg, facePos, logoUrl } from './../card-art/markup';
+import { avatarInner, logoUrl } from './../card-art/markup';
 import { sidebarHasCatalogContent } from './../sidebar';
 import { rememberRepresentatives } from './../card-art/representatives';
 import { clearHomeFeed, isFeedNewPath, renderHomeFeed } from './feed.js';
 import { renderCatalogLoading } from './loading.js';
 import { releaseHoverPreviews } from './../card-art/hover';
 import { revealRoutedPage } from './follow.js';
-import { catalogEmptyHtml } from './../catalog-onboarding';
+import { catalogEmpty } from './../catalog-onboarding';
 import { junkRoute } from './../junk-queue';
 import { wallAddress } from '../react/video-wall/wall-route';
 import { restoringPage } from '../history/page-navigation';
@@ -147,7 +148,7 @@ export async function getBarsData(context){
   if(context.type==='home'&&state.state)facetParams.set('state',state.state);
   if(context.type!=='item'){
     const filters=entityState.activeFilterState();
-    ['loc','creator','studio','tag','tag_match','len','dur_min','dur_max','orient','region','year','q','thumb','folder','folder_recursive'].forEach(key=>{
+    ['loc','creator','performer','studio','tag','tag_match','len','dur_min','dur_max','orient','region','year','q','thumb','folder','folder_recursive','translation_missing','column_filters',...CATALOG_ANY_KEYS].forEach(key=>{
       if(filters[key])facetParams.set(key,filters[key]);
     });
   }
@@ -155,11 +156,28 @@ export async function getBarsData(context){
   return fetchBars(facetParams.toString(),catalogState.topsQueryParams(context).toString());
 }
 
+function sidebarColumns(context,filters){
+  if(filters.browse==='folders')return undefined;
+  if(context.type==='home'&&location.pathname!=='/wall'&&filters.state!=='ads'
+    &&(isCatalogPath(location.pathname)||location.pathname==='/trash')){
+    return {listScope:catalogListScope({mode:'catalog',filters}),scope:{...filters},revision:catalogState.controller.revision};
+  }
+  if(context.type==='entity'){
+    const props=entityPageEntry()?.props;
+    if(props?.media?.media!=='videos')return undefined;
+    const {kind,name,jav,seed,revision}=props;
+    const listScope=entityWorksListKey(kind,name,filters,jav,seed);
+    return {listScope:catalogListScope({mode:'entity',filters,listScope}),
+      scope:{...filters,scope_kind:kind,scope_name:name,jav:jav?'1':''},revision};
+  }
+}
+
 export function applyFilterStateInPlace(filters){
   // 资料页那一条的按下态由页面按地址上的筛选算，新的筛选已经经 `routeEntityPage` 推过去了。
-  if(currentBarsContext().type!=='entity')paintCatalogFilter({tags:catalogTags(filters)});
+  const context=currentBarsContext();
+  if(context.type!=='entity')paintCatalogFilter({tags:catalogTags(filters)});
   // 侧栏那几组的按下态与时长两端由侧栏照这一份筛选画，成员不动。
-  paintSidebar({filters:{...filters}});
+  paintSidebar({filters:{...filters},columns:sidebarColumns(context,filters)});
   renderCombo();
 }
 
@@ -199,7 +217,7 @@ export function commitContextFilter(mutate){
 }
 
 export function catalogFilterBase(){
-  return {tiers:null,tiersPending:false,empty:false,tags:[],tagFirst:catalogState.TAGS_FIRST,views:catalogState.catalogViews(),state:'',count:null,
+  return {tiers:null,tiersPending:false,empty:false,tags:[],views:catalogState.catalogViews(),state:'',count:null,
     trash:false,trashHost:$('#trashFilter'),sorts:[],layout:null,refreshing:false,offscreen:false,combo:[],comboHidden:true,comboHost:$('#combo'),
     actions:catalogFilterActions(),
     helpers:{wireDrag,wireScroller:row=>{if(row)wireHorizontalScroller(row)}}};
@@ -214,7 +232,8 @@ export function paintCatalogFilter(patch){
   const offscreen=host.style.display==='none'||document.body.matches('.entity-open,.index-open');
   /* 两排头像可在设置里关掉（「首页显示女优与厂牌头像」），每次推都按此刻的偏好带上，切开关时推一份空补丁就跟上。 */
   const hideTiers=preferencesState.appSettings.homeTiers===false;
-  patch={...patch,offscreen,hideTiers};
+  patch={...patch,offscreen,hideTiers,
+    tableContext:location.pathname!=='/wall'?{filters:{...state},revision:catalogState.controller.revision}:undefined};
   catalogState.catalogFilterProps={...(catalogState.catalogFilterProps||catalogFilterBase()),...patch};
   if(catalogState.catalogFilterMounting)return;
   if(managedTaken(host)){updateManagedRoute(host,patch);return}
@@ -238,16 +257,26 @@ export function catalogFilterActions(){
     openEntity:(kind,name)=>openEntity(kind,name),
     /* 按下去当场就推新的按下态，滑动玻璃跟着走，不等这一趟取数。 */
     setView:view=>{
-      state.state=view;notifyShell();paintCatalogFilter({state:view});
+      state.state=view;state.state_any='';notifyShell();paintCatalogFilter({state:view});
       navigationState.route(homePath());buildBars();
     },
     toggleTag:tag=>toggleTag(tag),
+    /* 同顶栏搜索的落点（`searchActions.search`）：换词、写地址，目录照新词重取。 */
+    search:query=>{
+      catalogState.rememberSearchValue();disposeStage(false);
+      state.q=query;state.q_any='';notifyShell();paintCatalogFilter({query});
+      navigationState.route(state.jav==='1'?homePath():state.q?'/?q='+encodeURIComponent(state.q):'/',true);
+    },
+    chooseFacet:(kind,name)=>commitContextFilter(filters=>{
+      filters[kind]=filters[kind]===name?'':name;
+      if(CATALOG_ANY_FIELDS.includes(kind))filters[kind+'_any']='';
+    }),
     clearFilter:key=>commitContextFilter(filters=>{filters[key]=''}),
-    clearAll:()=>commitContextFilter(filters=>{filters.tag='';filters.creator='';filters.studio='';filters.owner=''}),
-    setSort:key=>{
-      const next=nextSortState(key,state.sort,state.dir);
-      if(!next)return;
-      state.sort=next.sort;state.dir=next.dir;notifyShell();replaceCatalogAddress();
+    clearAll:()=>commitContextFilter(filters=>{
+      for(const key of ['tag','creator','performer','studio','owner','column_filters',...CATALOG_ANY_KEYS])filters[key]='';
+    }),
+    setSort:(sort,dir)=>{
+      state.sort=sort;state.dir=dir;notifyShell();replaceCatalogAddress();
     },
     reshuffle:()=>refreshAll(),
     /* 读数旁的「显示全部」：这一次看全部，地址里不再带 `thumb`；回首页、刷新后按设置重新只看有预览图的。 */
@@ -257,7 +286,9 @@ export function catalogFilterActions(){
        页号跟着这一份名单走，`buildBars` 换名单时从头数起。两排翻到同一页时由 `fetchTopsPage` 共用一次请求。 */
     moreTops:async kind=>{
       const pages=catalogState.catalogTopsPages;if(!pages)return [];
-      const rows=(await fetchTopsPage(catalogState.topsQueryParams(pages.context,++pages[kind]).toString()))[kind]||[];
+      const page=pages[kind]+1;
+      const rows=(await fetchTopsPage(catalogState.topsQueryParams(pages.context,page).toString()))[kind]||[];
+      pages[kind]=page;
       return kind==='performers'?rows.map(tierPerformer):rows.map(tierStudio);
     },
     emptyTrash:()=>{emptyTrash()},
@@ -272,7 +303,7 @@ export function catalogLayoutProp(){
 
 export function catalogHeadProps(){
   return {sorts:sortKeys(state.sort,state.dir),layout:catalogLayoutProp(),
-    state:state.state||'',trash:state.state==='trash',previewOnly:state.thumb==='1'&&state.state!=='trash'};
+    state:state.state||'',query:state.q||'',trash:state.state==='trash',previewOnly:state.thumb==='1'&&state.state!=='trash'};
 }
 
 export function catalogTags(filters){
@@ -280,29 +311,27 @@ export function catalogTags(filters){
 }
 
 export function tierPerformer(x){
-  return {name:x.k,ringHtml:`<span data-tier-initial>${esc(firstGrapheme(entityDisplayName('performer',x.k,x.id)))}</span>${entityFaceImg(
-    {id:x.id,hasImage:x.has_image,version:x.image_version,rep:x.has_avatar?x.rep:null,style:facePos(x.avatar_focus),focus:x.avatar_focus,
-      standIn:x.avatar_stand_in})}`};
+  return {...x,name:x.k,ringHtml:avatarInner(x.k,x,null)};
 }
 
 export function tierStudio(x){
-  return {name:x.k,fallback:leadingGraphemes(x.k,2),
+  return {name:x.k,has_logo:x.has_logo,logo_version:x.logo_version,fallback:leadingGraphemes(x.k,2),
     logo:x.has_logo?logoUrl(x.k,'icon',x.logo_version):''};
 }
 
 export function renderBarsLoading(filterState,requestSeq){
   catalogState.barsPendingSeq=requestSeq;
-  if(catalogState.catalogFilterProps?.tiers){paintCatalogFilter({tiersPending:true,state:filterState.state||''});return}
+  if(catalogState.catalogFilterProps?.tiers){paintCatalogFilter({tiersPending:true,tiersError:'',state:filterState.state||''});return}
   catalogState.barsRendered='';
-  paintCatalogFilter({tiers:null,tiersPending:true,state:filterState.state||''});
+  paintCatalogFilter({tiers:null,tiersPending:true,tiersError:'',state:filterState.state||''});
 }
 
 /* 两排头像只在真有一趟取数在路上时挂忙态：这一趟作废（换页把序号推走了）或失败，而后来的那一趟
    没有接着取，忙态就由它撤掉；不取头像的页面（视频墙、作品页）从不挂。 */
-function releaseBarsPending(requestSeq){
+function releaseBarsPending(requestSeq,error){
   if(catalogState.barsPendingSeq!==requestSeq)return;
   catalogState.barsPendingSeq=0;
-  paintCatalogFilter({tiersPending:false});
+  paintCatalogFilter({tiersPending:false,tiersError:error?errorMessage(error):''});
 }
 
 export async function buildBars(){
@@ -320,7 +349,7 @@ export async function buildBars(){
   // 两个聚合查询互不依赖。冷启动各需约 1 秒，串行会让手机首屏白等；
   // 并行取回后再一次性绘制顶部与抽屉。
   let bars;
-  try{bars=await getBarsData(context)}catch(error){releaseBarsPending(requestSeq);throw error}
+  try{bars=await getBarsData(context)}catch(error){releaseBarsPending(requestSeq,error);throw error}
   const [facetData,tops]=bars;
   if(requestSeq!==catalogState.barsRequestSeq){releaseBarsPending(requestSeq);return}
   /* 口径和数据都和上一次一样时，画出来的是同一串 HTML。照样赋一次 innerHTML 只换来
@@ -331,7 +360,7 @@ export async function buildBars(){
   if(rendered===catalogState.barsRendered){
     catalogState.barsPendingSeq=0;
     paintCatalogFilter({tiersPending:false});
-    if(layoutState.sidebarCatalog)paintSidebar({content:layoutState.sidebarCatalog,filters:{...filterState}});
+    if(layoutState.sidebarCatalog)paintSidebar({content:layoutState.sidebarCatalog,filters:{...filterState},columns:sidebarColumns(context,filterState)});
     return;
   }
   catalogState.barsRendered=rendered;
@@ -364,13 +393,13 @@ export async function buildBars(){
   paintCatalogFilter({
     tiers:{key:String(catalogState.barsRequestSeq),performers:tops.performers.map(tierPerformer),studios:tops.studios.map(tierStudio)},
     tiersPending:false,
-    empty:emptyHome,tags:catalogTags(filterState),tagFirst:appliedTags.length+pickedTags.length,
+    empty:emptyHome,tags:catalogTags(filterState),
     views:catalogState.catalogViews(),state:filterState.state||'',
   });
   renderCombo();
   /* 侧栏那几组换成这一份聚合：`key` 换了，岛按新的按下态重定各组开合，计数徽标按上一次的值判断弹不弹。 */
   layoutState.sidebarCatalog={kind:'catalog',key:String(++layoutState.sidebarContentSeq),facets:sidebarFacets(facetData,context)};
-  paintSidebar({content:layoutState.sidebarCatalog,filters:{...filterState},latest:null});
+  paintSidebar({content:layoutState.sidebarCatalog,filters:{...filterState},latest:null,columns:sidebarColumns(context,filterState)});
 }
 
 export function paintCatalogCount(nextTotal,n){
@@ -407,9 +436,20 @@ export function toggleTag(t){commitContextFilter(filters=>{filters.tag=t?catalog
 export function comboItems(filters){
   const items=[];
   if(filters.creator)items.push({kind:'clear',key:'creator',label:`${catalogState.COMBO_LABELS.creator} ${filters.creator}`});
-  if(filters.studio)items.push({kind:'clear',key:'studio',label:`${catalogState.COMBO_LABELS.studio} ${filters.studio}`});
+  if(filters.performer)items.push({kind:'clear',key:'performer',value:filters.performer,label:`${tr('catalog:shared.performers')} ${filters.performer}`});
+  if(filters.studio)items.push({kind:'clear',key:'studio',value:filters.studio,label:`${catalogState.COMBO_LABELS.studio} ${filters.studio}`});
   if(filters.owner==='none')items.push({kind:'clear',key:'owner',label:tr('shell:catalogFilter.uncreditedChip', { label: catalogState.COMBO_LABELS.owner })});
   if(filters.year)items.push({kind:'clear',key:'year',label:tr('shell:catalogFilter.yearChip', { years: joinList(filters.year.split(',').map(year=>year==='none'?tr('shell:catalogFilter.unknownYear'):year)) })});
+  for(const field of CATALOG_ANY_FIELDS){
+    const key=field+'_any';
+    if(!filters[key])continue;
+    const values=filters[key].split(',').map(value=>field==='state'?tr('catalog:libraryAssistant.options.'+value)
+      :field==='translation_missing'?tr('catalog:aiLibrary.'+value):value);
+    items.push({kind:'clear',key,label:tr('catalog:libraryAssistant.fields.'+field)+' '+joinList(values)});
+  }
+  const release=readColumnFilters(filters.column_filters).release;
+  if(isColumnRange(release))items.push({kind:'clear',key:'column_filters',
+    label:tr('catalog:libraryAssistant.fields.period')+' '+[release.range.min,release.range.max].filter(Boolean).join(' – ')});
   catalogState.tagList(filters.tag).forEach(t=>items.push({kind:'untag',key:t,label:tagLabel(t)}));
   return items;
 }
@@ -514,17 +554,17 @@ export function catalogGridProps(){
        否则按名字找一条竖屏视频会得到 0 结果。JAV 模式恒不含竖屏：番号发行物本身就是横版。
        设置里关掉首页竖屏带时两样一起撤：不插带子，主网格也不再排除竖屏。 */
     ...verticalRouting({
-      homeDefault:home&&path!=='/wall'&&!state.q&&!state.orient&&state.browse!=='folders',
+      homeDefault:home&&path!=='/wall'&&!state.q&&!state.q_any&&!state.orient&&state.browse!=='folders'&&state.exclude_vertical!=='0',
       javOnly:state.jav==='1',
       /* JAV 模式不插竖屏带：主列表的 exclude_vertical 管不到它，它是独立请求、独立插入的。 */
-      stripAllowed:home&&path!=='/wall'&&!javActive()&&state.orient!==PORTRAIT&&!trash&&state.browse!=='folders',
+      stripAllowed:home&&path!=='/wall'&&!javActive()&&state.orient!==PORTRAIT&&!trash&&state.browse!=='folders'&&state.exclude_vertical!=='0',
       shortsLimit:preferencesState.appSettings.homeShortsLimit,
     }),
     mix:home&&path!=='/wall'&&!trash&&state.browse!=='folders',
     countRow:$('#count'),onCount:paintCatalogCount,onCountFailed:()=>paintCatalogFilter({count:false}),
-    emptyHtml:({trash:inTrash,libraryEmpty})=>inTrash
-      ?preferencesState.emptyState('trash',tr('shell:trash.emptyTitle'),tr('shell:trash.emptyHint'))
-      :catalogEmptyHtml({jav:javActive()&&!libraryEmpty,configurable:runtimeConfigurable,filtered:!libraryEmpty}),
+    empty:({trash:inTrash,libraryEmpty})=>inTrash
+      ?{icon:'trash',title:tr('shell:trash.emptyTitle'),hint:tr('shell:trash.emptyHint')}
+      :catalogEmpty({jav:javActive()&&!libraryEmpty,filtered:!libraryEmpty}),
     canLoadMore:()=>$('#stats').hidden&&$('#index').hidden,
   };
 }
@@ -646,6 +686,7 @@ catalogState.gridActions = {
     commitContextFilter(filters=>{filters.tag=catalogState.tagPressed(filters.tag,tag)?'':tag});
   },
   toggleSelection:(id,range)=>toggleSelection(id,range),
+  selectCardRectangle,
   watchLater:(it,onChange)=>toggleWatchLater(it,onChange),
   rate:(it,star,onChange,signal)=>rateCatalogItem(it,star,onChange,signal),
   resourceOperation:(it,operation)=>runResourceOperation(it,operation),
@@ -678,6 +719,7 @@ catalogState.hideCatalogCombo = ()=>{if(catalogState.catalogFilterProps)paintCat
 export function installCatalog19() {
 catalogState.junkQueueHelpers = {badgeHtml:(location,cost)=>preferencesState.srcBadge(location,cost)};
 catalogState.junkQueueActions = {
+  selectRectangle:selectCardRectangle,
   /* 换分类、换视图：先收起多选，再改地址，由目录元素重读。 */
   navigate:path=>{if(selectMode)setSelectMode(false,true);navigationState.route(path)},
   toggleSelection:(id,range)=>toggleSelection(id,range),

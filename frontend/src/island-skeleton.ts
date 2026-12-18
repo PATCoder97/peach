@@ -9,21 +9,25 @@ import { esc } from '@peach/legacy/core';
 import { t } from './i18n';
 
 type Variant = 'primary' | 'secondary' | 'ghost';
-type Size = 'medium' | 'small';
+type Size = 'medium' | 'small' | 'xs';
 
 const BASE = 'inline-flex items-center justify-center gap-0.5 whitespace-nowrap overflow-hidden font-sans';
 const SIZE: Record<Size, string> = {
   medium: 'h-9 rounded-2lg p-2 text-body-medium',
   small: 'h-8 rounded-lg px-2 py-1.5 text-body-medium',
+  xs: 'h-6 rounded-sm px-2 text-caption-1-semibold',
 };
 /* 小号纯图标键在 Board UI 里是强制 32×32、内边距归零（`size-8 p-0`）；中号纯图标沿用基础尺寸。 */
-const ICON_ONLY: Record<Size, string> = { medium: SIZE.medium, small: 'size-8 rounded-lg p-0 text-body-medium' };
-const ICON: Record<Size, string> = { medium: 'size-5 shrink-0', small: 'size-[18px] shrink-0' };
+const ICON_ONLY: Record<Size, string> = {
+  medium: SIZE.medium, small: 'size-8 rounded-lg p-0 text-body-medium', xs: 'size-6 rounded-sm p-0 text-caption-1-semibold',
+};
+const ICON: Record<Size, string> = { medium: 'size-5 shrink-0', small: 'size-[18px] shrink-0', xs: 'size-3.5 shrink-0' };
 /* 带字按键的字形与文字同行，同 `Button` 的 `iconInline`：画框按所在文字字号缩放。 */
 const ICON_INLINE = 'size-(--icon-inline) shrink-0';
 const LABEL: Record<Size, string> = {
   medium: 'inline-flex items-center justify-center px-1 shrink-0',
   small: 'inline-flex items-center justify-center px-0.5 shrink-0',
+  xs: 'inline-flex items-center justify-center px-0.5 shrink-0',
 };
 const VARIANT: Record<Variant, string> = {
   primary: 'bg-button-primary text-text-white shadow-xs',
@@ -41,9 +45,9 @@ export function islandShortcutsEntry(size: 'compact' | 'default' = 'compact'): s
   return `<span data-shortcuts-entry class="inline-flex flex-none"><button type="button" data-shortcuts-trigger data-filter-action data-skeleton-action disabled tabindex="-1" aria-label="${t('settings:favoritesPanel.title')}" title="${t('settings:favoritesPanel.title')}" class="inline-grid ${size === 'default' ? 'size-9' : 'size-8'} flex-none place-items-center rounded-(--control-radius) border border-(--border-10) bg-(--surface) text-(--muted)">${islandGlyph('star', 'size-4')}</button></span>`;
 }
 
-/** 与 Board Input 的中号外框、前缀和正文使用相同几何。 */
+/** 与页面搜索框共用中号胶囊外框。 */
 export function islandSearchInput(placeholder: string, value = '', label = placeholder): string {
-  return `<div data-input-size="medium" class="group flex h-max w-full flex-col items-start gap-1"><div data-rac class="relative flex w-full items-center rounded-2lg bg-background-tertiary-default text-foreground-icon-tertiary ring-2 ring-inset ring-transparent p-2"><div class="flex w-full items-center gap-2 min-w-0"><div class="flex flex-1 items-center gap-0.5 min-w-0">${islandGlyph('search', 'size-5 shrink-0')}<input type="search" enterkeyhint="search" readonly tabindex="-1" aria-label="${esc(label)}" value="${esc(value)}" placeholder="${esc(placeholder)}" class="min-w-0 flex-1 bg-transparent border-0 outline-none p-0 m-0 font-sans text-body-regular text-text-primary pl-1 placeholder:text-text-tertiary"></div></div></div></div>`;
+  return `<div data-input-size="medium" class="group flex h-max w-full flex-col items-start gap-1"><div data-rac class="relative flex w-full items-center h-9 rounded-full bg-background-tertiary-default text-foreground-icon-tertiary ring-2 ring-inset ring-transparent p-2"><div class="flex w-full items-center gap-2 min-w-0"><div class="flex flex-1 items-center gap-0.5 min-w-0">${islandGlyph('search', 'size-5 shrink-0')}<input type="search" enterkeyhint="search" readonly tabindex="-1" aria-label="${esc(label)}" value="${esc(value)}" placeholder="${esc(placeholder || label)}" class="min-w-0 flex-1 bg-transparent border-0 outline-none p-0 m-0 font-sans text-body-regular text-text-primary pl-1 placeholder:text-text-tertiary"></div></div></div></div>`;
 }
 
 export interface IslandButton {
@@ -94,11 +98,11 @@ export function islandSelect(
  *  `react/components/filter-glass.tsx` 的 `FilterGlassRows`：上排照给的 HTML 画（不给就不出这一行），
  *  下排读数的名目此刻就有，数字那一格是一条微光，右边是 `controls`（卡片／列表与排序键的等待态）。
  *  「全选」要等条数，骨架里不占位，它排在读数后面、不挤动右边那组。 */
-export function islandGlassRows({ label, top = '', attrs = '', controls = '', className = '' }:
-  { label: string; top?: string; attrs?: string; controls?: string; className?: string }): string {
+export function islandGlassRows({ label, top = '', attrs = '', controls = '', className = '', search = '' }:
+  { label: string; top?: string; attrs?: string; controls?: string; className?: string; search?: string }): string {
   return `<div role="group" data-filter-glass="" data-glass-pane="" data-catalog-frame=""${attrs} class="sticky top-topbar z-10 mb-5.5 flex flex-col${className ? ` ${className}` : ''}">`
     + (top ? `<div data-filter-row="top" class="flex h-12 min-w-0 items-center gap-1.75 overflow-x-auto overscroll-x-contain px-3 py-2">${top}</div>` : '')
     + `<div data-filter-row="bottom" aria-busy="true" class="flex min-w-0 items-center gap-3 px-3 py-2 min-h-12">`
     + `<span data-catalog-summary=""><span data-catalog-readout="">${label} · <span data-skeleton="count" aria-hidden="true"`
-    + ` class="relative inline-block h-3.5 w-12 rounded-md align-middle skeleton-sheen"></span></span></span>${controls}</div></div>`;
+    + ` class="relative inline-block h-3.5 w-12 rounded-md align-middle skeleton-sheen"></span></span>${search}</span>${controls}</div></div>`;
 }

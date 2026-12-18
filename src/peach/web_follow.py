@@ -40,6 +40,7 @@ from .follow_identity import (
 from .follow_secrets import (
     CREDENTIAL_GUIDE, CredentialError, CredentialStore, credential_store_for,
 )
+from .fsutil import atomic_write_text
 from .follow_stream import proxyable
 from .follow_sources import (
     CONNECTORS, KemonoConnector, Rule34VideoConnector, build_connector,
@@ -49,10 +50,11 @@ from .follow_sources import (
 from .follow_store import (
     FollowStore, ReleaseGroup, normalized_author_name,
 )
+from .source_browser_login import FOLLOW_BROWSER_LOGIN_SOURCES, cancel_source_browser_login
 from .entities import canonicalize_entity_name, normalize_entity_name, prefer_entity_name
 from .taste_history import read_creator_candidates
 from .web_state import path_version
-from .online_tag_management import OnlineTagPolicy, TYPE_RANK, tag_key
+from .online_tag_management import OnlineTagPolicy, TYPE_RANK, block_scopes, tag_key
 from .user_messages import UserInterruptedError, UserValueError, failure_fields, message_fields
 from .coded_text import coded, restored
 
@@ -846,6 +848,31 @@ def item_thumbs(contract, connection, item_ids) -> dict[int, str | None]:
     return found
 
 
+def attach_recent_follow_fields(contract, connection, rows: list[dict]) -> None:
+    """为最近观看的在线作品补关注列表同源的封面与作者身份。"""
+    ids = [row["id"] for row in rows]
+    records = connection.execute(
+        FollowStore._SELECT + f" WHERE i.id IN ({','.join('?' for _ in ids)})", ids)
+    items = {record["id"]: FollowStore._row(record) for record in records}
+    if not items:
+        return
+    source_ids = tuple({item.source_id for item in items.values()})
+    alias_map, _ = _store(contract, connection).author_aliases()
+    sources = [_source_payload(source, alias_map) for source in connection.execute(
+        "SELECT s.*, e.canonical_name AS entity_name FROM follow_source s LEFT JOIN entity e ON e.id=s.entity_id "
+        f"WHERE s.id IN ({','.join('?' for _ in source_ids)})", source_ids)]
+    _attach_source_portraits(contract, sources)
+    by_source = {source["id"]: source for source in sources}
+    for row in rows:
+        item = items.get(row["id"])
+        if item is not None:
+            source = by_source[item.source_id]
+            row.update(location="online", follow_item_id=item.id, follow_thumb_url=_thumb_url(item),
+                       source_id=item.source_id, author_key=source["author_key"], author_name=source["author_name"],
+                       creator_entity=source["author_entity"], author_avatar_url=source["cached_avatar_url"]
+                       or source["official_avatar_url"] or source["avatar_url"])
+
+
 def _thumb_url(item) -> str | None:
     thumb = _remote_thumb_url(item)
     return _cached_thumb_url(item, thumb)
@@ -1331,7 +1358,7 @@ def _legacy_history_end(row) -> bool:
                                 str(row["last_error"] or ""))
 
 
-def _follow_facets(store, items, by_source, alias_map, icon_root=None, tag_policy=None) -> dict:
+def _follow_facets(store, items, by_source, alias_map, icon_root=None, tag_policy=None, *, groups=None) -> dict:
     """筛选条上能选什么。
 
     必须按全库算而不是按筛后结果——否则选中一个作者之后，作者栏里就只剩他自己，
@@ -1342,7 +1369,9 @@ def _follow_facets(store, items, by_source, alias_map, icon_root=None, tag_polic
     providers: set[str] = set()
     tags: dict[str, int] = {}
     works: dict[str, dict] = {}
-    for group in store.group(items, group_authors(tuple(by_source.values()), alias_map)):
+    if groups is None:
+        groups = store.group(items, group_authors(tuple(by_source.values()), alias_map))
+    for group in groups:
         row = by_source.get(group.primary.source_id)
         if row is not None:
             key = author_key(row, alias_map)
@@ -1415,7 +1444,7 @@ def _follow_tag_index(store, items, tag_policy=None, *, evidence=False) -> list[
                     continue
                 key, name, hidden = policy.identity(tag)
                 row = rows.setdefault(key, {"id": key, "k": name, "n": 0, "cat": tag_type,
-                                           'hidden': hidden, 'blocked': policy.groups.get(key, {}).get('blocked', False),
+                                           'hidden': hidden,
                                            'aliases': set(), 'members': set(), '_releases': set()})
                 row['members'].add(tag_key(tag))
                 row['aliases'].add(tag)
@@ -1435,8 +1464,15 @@ def _follow_tag_index(store, items, tag_policy=None, *, evidence=False) -> list[
     for key, saved in policy.groups.items():
         if key not in rows:
             rows[key] = {'id': key, 'k': saved['name'], 'n': 0, 'cat': saved.get('cat', 'general'),
-                         'hidden': saved['hidden'], 'blocked': saved.get('blocked', False),
+                         'hidden': saved['hidden'],
                          'aliases': set(saved['aliases']), 'members': set(saved['members']), '_releases': set()}
+    for key, row in rows.items():
+        scopes = block_scopes(policy.groups.get(key, {}))
+        row['blocked'] = bool(scopes) if evidence else 'follow' in scopes
+        if evidence:
+            row['block_scopes'] = scopes
+            if policy.groups.get(key, {}).get('named'):
+                row['named'] = True
     return sorted(({key: sorted(value) if isinstance(value, set) else value for key, value in row.items()
                     if evidence or key != '_releases'} for row in rows.values()), key=lambda row: (-row['n'], row['k']))
 
@@ -1452,6 +1488,14 @@ def online_tag_inventory(connection):
     favorites = online_tag_ids(connection)
     return [{**row, 'favorite': row['id'] in favorites}
             for row in _follow_tag_index(store, items, policy, evidence=True)]
+
+
+def _sort_index_rows(rows, sort):
+    if sort in {"name-asc", "name-desc"}:
+        rows.sort(key=lambda row: (row["k"].casefold(), row["k"]), reverse=sort == "name-desc")
+    elif sort in {"count-asc", "count-desc"}:
+        direction = -1 if sort == "count-desc" else 1
+        rows.sort(key=lambda row: (direction * row["n"], row["k"].casefold(), row["k"]))
 
 
 def q_follow_tags(contract, args) -> dict:
@@ -1484,6 +1528,7 @@ def q_follow_tags(contract, args) -> dict:
     rows = [row for row in rows
             if (not wanted_type or row["cat"] == wanted_type)
             and (not query or any(query in word.casefold() for word in [row['k'], *row.get('aliases', [])]))]
+    _sort_index_rows(rows, args.get("sort"))
     return {"kind": "tags", "scope": "online",
             "items": rows[offset:offset + limit],
             "total": len(rows),
@@ -1497,27 +1542,18 @@ def _online_tag_rows(contract, include_types: bool) -> list[dict]:
     要把全部关注条目（生产约 1.8 万条）过一遍再算筛选条，一次 3 秒上下，带类型的 4.5 秒；
     原先每次搜索、翻页、「载入更多」都重算一遍。账本相关的表与题材头像目录不变就一直用同一份。
     """
+    if not include_types:
+        facets = _browse_facets(contract, None)
+        return [{"k": tag, "n": count, "cat": "general"} for tag, count in facets["tags"]]
+
     def build():
+        from .library_favorites import online_tag_ids
         with contract.database.read_connection() as connection:
-            store = _store(contract, connection)
-            tag_policy = OnlineTagPolicy(connection)
-            source_rows = store.sources()
-            alias_map, _aliases = store.author_aliases()
-            enabled = {int(row["id"]) for row in source_rows if row["enabled"]}
-            by_source = {int(row["id"]): row for row in source_rows}
-            items = tuple(tag_policy.with_custom_tags(item) for item in store.items(limit=_ALL_ITEMS)
-                          if item.source_id in enabled and not _excluded_item(item))
-            items = _unblocked_items(store, items, tag_policy, group_authors(source_rows, alias_map))
-            if include_types:
-                from .library_favorites import online_tag_ids
-                favorites = online_tag_ids(connection)
-                return [{**row, 'favorite': row['id'] in favorites}
-                        for row in _visible_online_tag_rows(store, items, tag_policy)]
-            facets = _follow_facets(store, items, by_source, alias_map, icon_root, tag_policy)
-            return [{"k": tag, "n": count, "cat": "general"} for tag, count in facets["tags"]]
-    icon_root = work_icon_root(contract)
-    return contract.cached_until_changed(f"follow-tags:{'typed' if include_types else 'plain'}", build,
-                                         path_version(icon_root / "works"), tables=FOLLOW_GROUP_TABLES)
+            items = _browsable_items(contract, None)
+            favorites = online_tag_ids(connection)
+            return [{**row, 'favorite': row['id'] in favorites}
+                    for row in _visible_online_tag_rows(_store(contract, connection), items, OnlineTagPolicy(connection))]
+    return contract.cached_until_changed("follow-tags:typed", build, tables=FOLLOW_GROUP_TABLES)
 
 
 def _visible_online_tag_rows(store, items, policy):
@@ -1552,6 +1588,7 @@ def q_follow_authors(contract, args) -> dict:
     rows = [row for row in contract.cached_until_changed(
         "follow-authors", lambda: _follow_author_rows(contract), tables=FOLLOW_GROUP_TABLES)
             if not query or query in row["k"].casefold()]
+    _sort_index_rows(rows, args.get("sort"))
     page = [dict(row) for row in rows[offset:offset + limit]]
     portraits = _author_portraits(contract, {row['entity_id']: row['k'] for row in page if row['entity_id']})
     for row in page:
@@ -1575,12 +1612,8 @@ def _follow_author_rows(contract) -> list[dict]:
         alias_map, aliases = store.author_aliases()
         canonical = {f"name:{row['canonical_key']}": str(row["canonical_name"] or "")
                      for row in aliases}
-        enabled = {int(row["id"]) for row in source_rows if row["enabled"]}
         by_source = {int(row["id"]): row for row in source_rows}
-        policy = OnlineTagPolicy(connection)
-        items = tuple(policy.with_custom_tags(item) for item in store.items(limit=_ALL_ITEMS)
-                      if item.source_id in enabled and not _excluded_item(item))
-        items = _unblocked_items(store, items, policy, group_authors(source_rows, alias_map))
+        items = _browsable_items(contract, None)
         counts: dict[str, int] = {}
         latest: dict[str, str] = {}
         for item in items:
@@ -1784,14 +1817,24 @@ def q_follow_suggest(contract, q: str, limit: int = MAX_SUGGESTIONS,
     with contract.database.read_connection() as connection:
         store = _store(contract, connection)
         _alias_map, alias_groups = store.author_aliases()
-        known = _followed_names(store.sources(), alias_groups)
+        sources = store.sources()
+        known = _followed_names(sources, alias_groups)
+        avatars = {}
+        for row in sources:
+            url = official_avatar_url(row) or _avatar_url(row["provider"], row["ref"])
+            if url:
+                for name in (row["entity_name"], author_display_name(row)):
+                    if name:
+                        avatars.setdefault(name.casefold(), url)
     followed = [text for key, text in sorted(
         ((key, text) for key, text in known.items() if folded in key),
         key=lambda pair: (not pair[0].startswith(folded), len(pair[1]), pair[0]),
     )][:per_group]
     buckets = {
-        "followed": [{"value": text, "n": 0, "matched": ""} for text in followed],
-        "archive": [{"value": row.value, "n": 0, "matched": row.matched}
+        "followed": [{"value": text, "n": 0, "matched": "", "avatar_url": avatars.get(text.casefold())}
+                     for text in followed],
+        "archive": [{"value": row.value, "n": 0, "matched": row.matched,
+                     "avatar_url": _avatar_url(row.provider, row.ref)}
                     for row in archive_suggestions(
                         query, state_root=contract.follow_state_root, limit=per_group)
                     # 已经关注的人不在这一组里再出现一次。
@@ -1862,7 +1905,7 @@ def _enabled_items(contract, source_id) -> tuple:
 
 def _unblocked_items(store, items, policy, by_author=None) -> tuple:
     """任一版本命中屏蔽标签时，整组内容从浏览列表中隐藏。"""
-    if not any(group.get('blocked') for group in policy.groups.values()):
+    if not policy.has_blocks('follow'):
         return items
     blocked_ids = {member.id for group in store.group(items, by_author)
                    if any(policy.blocked(_item_all_tags(member))
@@ -1904,19 +1947,17 @@ def _item_page(group, payload, sources, author_aliases) -> dict:
             "groups": [payload(group)] if group is not None else [], "has_more": False}
 
 
-def _ranked_cache_key(args, source_id, statuses, sort, direction) -> str | None:
-    """无筛选、非随机排序的列表按这把键缓存排好的整批组；带筛选的子集与随机排序现算。"""
-    if sort == "rand" or any(args.get(key) for key in FOLLOW_FILTER_ARGS):
-        return None
-    return f"follow-ranked:{source_id}:{','.join(statuses)}:{sort}:{direction}"
-
-
 def _page_facets(contract, args, scope, offset) -> dict:
     """筛选项按全库算，只随首页下发：页面把几页并成一份时缺的键沿用首页那份
     （`mergedPage`），每翻一页再带一遍就是几十 KB 的重复。"""
     if offset:
         return {}
     source_id, summary = scope
+    facets = {} if summary else _browse_facets(contract, source_id)
+    return {"facets": facets, "author_facets": _author_facets(contract, scope, args)}
+
+
+def _browse_facets(contract, source_id) -> dict:
     # 题材圆标的有无与取景读题材图目录。图与 `.face.json` 落在 `works/` 子目录
     # （`follow_assets.cache_path`），子目录里新增文件不改上一级的修改时间，所以进键的是它。
     icon_root = work_icon_root(contract)
@@ -1924,36 +1965,46 @@ def _page_facets(contract, args, scope, offset) -> dict:
     def build():
         with _own_inputs(contract) as own:
             by_own_source = {int(row["id"]): row for row in own.sources}
-            return _follow_facets(own.store, _browsable_items(contract, source_id), by_own_source,
-                                  own.alias_map, icon_root, own.tag_policy)
-    facets = {} if summary else contract.cached_until_changed(
+            items = _browsable_items(contract, source_id)
+            groups = _cached_ranked_groups(contract, source_id, (), ("new", "desc", 1))
+            return _follow_facets(own.store, items, by_own_source, own.alias_map, icon_root,
+                                  own.tag_policy, groups=groups)
+    return contract.cached_until_changed(
         f"follow-facets:{source_id}", build, path_version(icon_root / "works"), tables=FOLLOW_GROUP_TABLES)
-    return {"facets": facets, "author_facets": _author_facets(contract, scope, args)}
 
 
-def _page_groups(contract, everything, counted, by_author, *, source_id, statuses, order, window, summary, cache_key):
+def _rank_groups(population, ordered, by_author, statuses, order):
+    page = tuple(item for item in ordered if not statuses or item.status in statuses)
+    return _sorted_groups(FollowStore.group(page, by_author, population), *order)
+
+
+def _cached_ranked_groups(contract, source_id, statuses, order):
+    """默认列表与全库分面复用同一份分组。"""
+    sort, direction, _ = order
+    key = f"follow-ranked:{source_id}:{','.join(statuses)}:{sort}:{direction}"
+
+    def build():
+        with _own_inputs(contract) as own:
+            by_author = group_authors(own.sources, own.alias_map)
+        population = _browsable_items(contract, source_id)
+        return _rank_groups(population, _sorted_items(population, *order), by_author, statuses, order)
+
+    return contract.cached_until_changed(key, build, tables=FOLLOW_GROUP_TABLES)
+
+
+def _page_groups(contract, everything, counted, by_author, *, source_id, statuses, order, window, summary, args):
     """这一次要回的作品组，以及后面还有没有。管理页的摘要请求不分组。
 
-    `cache_key` 不为空时整批排好的组按账本版本缓存，翻页、回到列表都不再重新分组；
-    带作者、来源、标签等筛选或随机排序的请求传空，现算。缓存的那一份只有在无筛选时才有，
-    这时 `counted` 就是 `everything` 排好序的全集，重算从账本现读的全集出发，结果相同。
+    无条目筛选且非随机排序时，整批排好的组按账本版本缓存。带作者、来源、标签等筛选的子集与随机排序现算。
     """
     if summary:
         return (), False
     # 分页在筛选与分组之后：SQL 先分页、前端再筛的话，选个冷门作者会看到一页里
     # 只剩两三条，得反复点「加载更多」才凑出一屏；按条目切页再分组的话，同一作品
     # 的几份上传落在相邻两页，页面上就是两张卡。所以整批分组，`limit` 数的是组。
-    def rank(population, ordered, grouping):
-        page = tuple(item for item in ordered if not statuses or item.status in statuses)
-        return _sorted_groups(FollowStore.group(page, grouping, population), *order)
-
-    def ranked_fresh():
-        with _own_inputs(contract) as own:
-            grouping = group_authors(own.sources, own.alias_map)
-        population = _browsable_items(contract, source_id)
-        return rank(population, _sorted_items(population, *order), grouping)
-    ranked = (contract.cached_until_changed(cache_key, ranked_fresh, tables=FOLLOW_GROUP_TABLES)
-              if cache_key else rank(everything, counted, by_author))
+    cached = order[0] != "rand" and not any(args.get(key) for key in FOLLOW_FILTER_ARGS)
+    ranked = (_cached_ranked_groups(contract, source_id, statuses, order) if cached
+              else _rank_groups(everything, counted, by_author, statuses, order))
     offset, limit = window
     return ranked[offset:offset + limit], len(ranked) > offset + limit
 
@@ -1968,7 +2019,21 @@ def _duration_arg(raw) -> float:
 
 
 #: `_follow_matcher` 读的筛选参数。带了任一个，列表就是全库的一个子集。
-FOLLOW_FILTER_ARGS = ("author", "provider", "tag", "work", "dur_min", "dur_max")
+FOLLOW_FILTER_ARGS = ("author", "provider", "tag", "work", "dur_min", "dur_max", "q")
+
+
+def _word_matcher(q):
+    """查找词落到一条条目上：按空白拆开，每个词都要出现在标题、来源名或来源标签里，不分大小写。
+    没有词时每一条都算命中。"""
+    words = str(q or "").casefold().split()
+
+    def has_words(item) -> bool:
+        if not words:
+            return True
+        text = " ".join((item.title or "", item.source_label or "", *_item_all_tags(item))).casefold()
+        return all(word in text for word in words)
+
+    return has_words
 
 
 def _follow_matcher(args, by_source, alias_map, tag_policy=None):
@@ -1976,7 +2041,8 @@ def _follow_matcher(args, by_source, alias_map, tag_policy=None):
 
     作者、来源、标签、题材都接受逗号分隔的多个值。作者、来源在同一维度内是「任一」：
     选两个作者就看两个人的更新；标签是「同时具备」。时长两端是秒，同首页的
-    `dur_min`／`dur_max`，缺省或 0 是这一端不限。
+    `dur_min`／`dur_max`，缺省或 0 是这一端不限。`q` 是浮层查找框的词，
+    判据见 `_word_matcher`。
     """
     authors = frozenset(_csv_values(args.get("author")))
     providers = frozenset(_csv_values(args.get("provider")))
@@ -1986,6 +2052,7 @@ def _follow_matcher(args, by_source, alias_map, tag_policy=None):
     # 点第二枚就清空列表。
     wanted_works = frozenset(_work_root(value) for value in _csv_values(args.get("work")))
     dur_min, dur_max = _duration_arg(args.get("dur_min")), _duration_arg(args.get("dur_max"))
+    has_words = _word_matcher(args.get("q"))
 
     def _in_duration(item) -> bool:
         # 任一端生效时，没有时长读数的条目（图片、外链帖）不算落在区间里。
@@ -1993,6 +2060,8 @@ def _follow_matcher(args, by_source, alias_map, tag_policy=None):
         return seconds > 0 and seconds >= dur_min and not (dur_max and seconds > dur_max)
 
     def _matches(item) -> bool:
+        if not has_words(item):
+            return False
         row = by_source.get(item.source_id)
         if authors and (row is None or author_key(row, alias_map) not in authors):
             return False
@@ -2074,8 +2143,7 @@ def q_follow(contract, args) -> dict:
             tuple(item for item in everything if _matches(item)), sort, direction, seed)
         ranked, has_more = _page_groups(
             contract, everything, counted, by_author, source_id=source_id, statuses=statuses,
-            order=(sort, direction, seed), window=(offset, limit), summary=summary,
-            cache_key=_ranked_cache_key(args, source_id, statuses, sort, direction))
+            order=(sort, direction, seed), window=(offset, limit), summary=summary, args=args)
         groups = [payload(group) for group in ranked]
         facet_args = _page_facets(contract, args, (source_id, summary), offset)
         # counts 与列表同源，两边都从 `counted` 出发：筛选怎么变，数字就怎么变，
@@ -2304,7 +2372,7 @@ def w_follow_check(contract, body) -> dict:
     「抓更早的一页」就是它。`backfill_all` 与 `rewind` 只跟着 `older` 生效，是存量行
     重抓的运维入口、不进界面：前者一页记完接着抓到尽头，后者把这一轮的起点拨回第
     1 页。连接器新学到一个字段（图片宽高、封面）之后，已经入库的旧行要靠这一组参数
-    重走一遍才补得上，做法见 `docs/REUSE.md`「关注检查」一条。
+    重走一遍才补得上，做法见 `docs/zh-CN/dev/FOLLOWS.md`「从哪些来源读更新」。
     """
     if "sources" in body and (not isinstance(body["sources"], list)
             or not body["sources"] or not all(type(value) is int for value in body["sources"])):
@@ -2821,9 +2889,12 @@ def _phrase_fields(key: str, text: object, phrase: dict | None) -> dict:
 
 
 def _candidate_payload(candidate, *, author: str = "") -> dict:
+    ref = canonical_source_ref(candidate.provider, candidate.ref)
+    avatar = _avatar_url(candidate.provider, ref)
     return {"provider": candidate.provider,
             "provider_label": PROVIDER_LABELS.get(candidate.provider, candidate.provider),
-            "ref": canonical_source_ref(candidate.provider, candidate.ref),
+            "ref": ref,
+            **({"avatar_url": avatar} if avatar else {}),
             "url": candidate.url, **_phrase_fields("label", candidate.label, getattr(candidate, "label_phrase", None)),
             "author": author, "aliases": list(getattr(candidate, "aliases", ())),
             "semantics": candidate.semantics,
@@ -2972,7 +3043,7 @@ def w_follow_credential(contract, body) -> dict:
     cleaned = {name: str(values[name]).strip() for name in guide["fields"]
                if str(values.get(name) or "").strip()}
     store = _credential_store(contract)
-    path = store.path_for(provider)
+    cancel_source_browser_login(contract, provider)
     if not cleaned:
         # 全部留空 = 撤掉这份凭据。**本机和共享副本一起撤**：只删本机的话，
         # `load()` 会从共享副本把 key 重新拼回来，而共享副本还会跟着 peach-sync
@@ -2983,7 +3054,7 @@ def w_follow_credential(contract, body) -> dict:
                 "shared_cleared": outcome["shared"],
                 "note": interface_text.text(f"server:{note}") if note else "", "note_code": note or "",
                 "saved": store.describe(provider)}
-    _write_secret(path, cleaned)
+    store.save(provider, cleaned)
     shared_written = _write_shared(store, provider, cleaned)
     # 返回的是 describe()，只有字段名，没有值。
     return {"ok": True, "provider": provider, "cleared": False,
@@ -2998,16 +3069,6 @@ def w_follow_credential(contract, body) -> dict:
 CLEAR_NOTES = {
     "offline": "labels.webFollow.sharedOfflineNote",
 }
-
-
-def _write_secret(path, values: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(values, ensure_ascii=False, indent=2) + "\n",
-                         encoding="utf-8")
-    if os.name != "nt":
-        os.chmod(temporary, 0o600)
-    temporary.replace(path)
 
 
 def _write_shared(store, provider: str, values: dict) -> bool:
@@ -3027,7 +3088,7 @@ def _write_shared(store, provider: str, values: dict) -> bool:
     try:
         if not store.shared_online():
             return False
-        _write_secret(shared, payload)
+        atomic_write_text(shared, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", mode=0o600)
     except OSError:
         return False
     return True
@@ -3050,6 +3111,7 @@ def q_follow_credentials(contract, _args) -> dict:
             **described,
             "provider_label": PROVIDER_LABELS.get(provider, provider),
             "followable": provider in CONNECTORS,
+            "browser_login": provider in FOLLOW_BROWSER_LOGIN_SOURCES,
             "requirement": guide["requirement"],
             "needs": fields,
             "missing": [name for name in fields if name not in described["fields"]],

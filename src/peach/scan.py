@@ -40,7 +40,8 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from functools import partial
 from itertools import chain
 from pathlib import Path, PureWindowsPath
@@ -49,6 +50,7 @@ from filelock import FileLock
 from . import folder_rules, interface_text, junk, record_rehome, subtitles, wants
 from .platform import is_windows_path, is_unmapped, resolve_location, resolve_root
 from .processing_control import checkpoint
+from .scan_timings import ScanTimings
 from .fsutil import atomic_write_text
 from .user_messages import UserFacingError
 from .discovery_rules import system_directory, system_path
@@ -89,6 +91,16 @@ _UPSERT = """INSERT INTO asset(location,path,name,medium,size,mtime,first_seen,l
              ON CONFLICT(location,path) DO UPDATE SET
                medium=excluded.medium, size=excluded.size, mtime=excluded.mtime, last_seen=excluded.last_seen,
                disposal=CASE WHEN asset.disposal='vanished' THEN NULL ELSE asset.disposal END"""
+
+
+def _scan_stamps(scan_time=None, first_seen=None):
+    """账本的入库时间记录实际时刻，扫描断点继续沿用原来的批次时间。"""
+    if not scan_time:
+        moment = datetime.now().astimezone()
+        scan_time = moment.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        moment = datetime.fromisoformat(scan_time).astimezone()
+    return scan_time, first_seen or moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class ScanTargetError(UserFacingError, ValueError):
@@ -151,7 +163,7 @@ def _cannot_open(error: sqlite3.OperationalError) -> bool:
     return "unable to open database file" in str(error)
 
 
-def _upsert_records(connection, batch, registered, conflicts):
+def _upsert_records(connection, batch, registered, conflicts, *, registered_added=None):
     rows = []
     inserted = {}
     for location, path, *values in batch:
@@ -163,6 +175,8 @@ def _upsert_records(connection, batch, registered, conflicts):
             continue
         if key not in registered:
             inserted.setdefault(location, []).append(path)
+            if registered_added is not None:
+                registered_added.append(key)
         stored = registered.setdefault(key, path)
         rows.append((location, stored, *values))
     connection.executemany(_UPSERT, rows)
@@ -427,7 +441,7 @@ def ingest_path(
     library_roots = tuple(chain.from_iterable(declared_roots.values()))
     if _sidecar_on_disk(name, directory, ledger_path=str(ledger_path), library_roots=library_roots):
         return IngestResult(location, str(ledger_path), True, stat.st_size, sidecar=True)
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    now, first_seen = _scan_stamps()
     mtime = time.strftime("%Y-%m-%d", time.localtime(stat.st_mtime))
     medium = medium_of(name)
     tracks = 0
@@ -457,7 +471,7 @@ def ingest_path(
         relocated = _relocate_ingested(connection, registered, location, ledger_path, here,
                                        declared_roots=declared_roots, mounts=mounts, windows=windows)
         inserted_ids = _upsert_records(connection, [(location, str(ledger_path), name, medium,
-                                     stat.st_size, mtime, now, now)], registered, conflicts)
+                                     stat.st_size, mtime, first_seen, now)], registered, conflicts)
         stored_path = registered[str(ledger_path).casefold()]
         if here is not None:
             tracks = _record_directory_subtitles(connection, location, ledger_dir, here, conflicts, now)[0]
@@ -469,14 +483,17 @@ def ingest_path(
         folder_rules.apply_new(connection, [asset_id] if new else [])
         if identities is not None:
             identities.observe(connection, location, stored_path, directory / name, stat)
+        from .library_new_assets import enqueue
+        enqueue(connection, inserted_ids)
         connection.commit()
+        if location == 'local' and new:
+            from .loudness_background import LoudnessQueue
+            LoudnessQueue(db_path).enqueue_assets(connection, inserted_ids)
         if identities is not None:
             identities.save()
     finally:
         connection.close()
-    junk.isolate(db_path, asset_ids=[asset_id])
-    from .library_new_assets import remember
-    remember(db_path, inserted_ids)
+    junk.isolate(db_path, asset_ids=[asset_id], content_path=lambda _: directory / name)
     return IngestResult(location, str(ledger_path), True, stat.st_size, tracks,
                         asset_id=asset_id, new=new, reattached=reattached, acquired=acquired,
                         relocated=relocated)
@@ -507,6 +524,7 @@ class ScanResult:
     path_conflicts: int = 0
     #: 登记前按番号改指到新文件的旧行（`record_rehome.CodeRelocator`）；不在 `new_ids` 里，增量探测要并进来。
     relocated_ids: tuple[int, ...] = ()
+    timings: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         """命令行打印的一行摘要，跟本机语言（`labels.scan.summary`）。"""
@@ -518,7 +536,8 @@ class ScanResult:
             "conflicts": f"{self.path_conflicts:,}"}, interface_text.local_language())
 
 
-def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: None, read_directory=None):
+def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: None, read_directory=None,
+          timings=None):
     """自顶向下遍历，每个目录给出它里面的非目录条目（`os.DirEntry`）。
 
     与 `os.walk` 的差别只在一处：条目的大小与时间从 `DirEntry.stat()` 拿。Windows 的目录
@@ -528,9 +547,10 @@ def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: 
     """
     if system_path(str(top)):
         return
+    timings = ScanTimings() if timings is None else timings
     from .smb_media import SmbResource
     if isinstance(top, SmbResource):
-        yield from _walk_smb(top, pending, onerror)
+        yield from _walk_smb(top, pending, onerror, timings)
         return
     stack = pending if pending is not None else [os.fspath(top)]
     while stack:
@@ -539,11 +559,12 @@ def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: 
         if system_path(directory):
             continue
         try:
-            if read_directory is not None:
-                entries = read_directory(directory)
-            else:
-                with os.scandir(directory) as scanner:
-                    entries = list(scanner)
+            with timings.measure('directory_read'):
+                if read_directory is not None:
+                    entries = read_directory(directory)
+                else:
+                    with os.scandir(directory) as scanner:
+                        entries = list(scanner)
         except OSError as error:
             if directory == os.fspath(top):
                 raise ScanRootUnreadable(directory, error) from error
@@ -576,7 +597,7 @@ def _relative_directory(directory, top):
             if isinstance(top, SmbResource) else Path(directory).relative_to(top).parts)
 
 
-def _walk_smb(top, pending, onerror):
+def _walk_smb(top, pending, onerror, timings):
     """SMB 版 `_walk`：整趟遍历共用一条连接。
 
     逐目录新建连接时，TCP 握手、会话认证与挂载共享的开销远大于列目录本身。
@@ -595,13 +616,13 @@ def _walk_smb(top, pending, onerror):
             resource = top.joinpath(*_relative_directory(directory, top))
             try:
                 try:
-                    entries = resource.scandir(transport)
+                    entries = timings.call('directory_read', resource.scandir, transport)
                 except OSError as error:
                     if error.errno in PATH_ERRNOS:
                         raise
                     transport.close()
                     transport = top._transport()
-                    entries = resource.scandir(transport)
+                    entries = timings.call('directory_read', resource.scandir, transport)
             except OSError as error:
                 if directory == str(top):
                     raise ScanRootUnreadable(directory, error) from error
@@ -645,6 +666,7 @@ def scan_location(db_path, location, root, **kwargs) -> ScanResult:
         kwargs.get('progress', lambda files, total: None)(0, 0)
         kwargs.get('report', print)(result.summary())
         return result
+    kwargs.setdefault('timings', ScanTimings())
     if 'save_checkpoint' in kwargs or 'resume_state' in kwargs:
         return _scan_location(db_path, location, root, **kwargs)
     from .update_tasks import state_for
@@ -748,16 +770,16 @@ def _scan_file_stat(connection, identities, registered, observations, location, 
     return stat
 
 
-def _commit_scan_records(connection, db, batch, registered, conflicts, identities, observations):
-    inserted = _upsert_records(connection, batch, registered, conflicts)
+def _commit_scan_records(connection, batch, registered, conflicts, identities, observations, registered_added):
+    from .library_new_assets import enqueue
+    inserted = _upsert_records(connection, batch, registered, conflicts, registered_added=registered_added)
     if identities is not None:
         for location, path, native, stat in observations:
             identities.observe(connection, location, registered.get(path.casefold(), path), native, stat)
+    enqueue(connection, inserted)
     connection.commit()
     if identities is not None:
         identities.save()
-    from .library_new_assets import remember
-    remember(db, inserted)
     batch.clear()
     observations.clear()
     return inserted
@@ -772,10 +794,11 @@ def _commit_reopening(connection, db_path, batch, registered, conflicts, identit
     """
     for delay in (*REOPEN_DELAYS, None):
         pending = connection.in_transaction
-        known = dict(registered)
+        registered_added = []
+        local = bool(batch and batch[0][0] == 'local')
         try:
-            return connection, _commit_scan_records(connection, db_path, batch, registered, conflicts,
-                                                    identities, observations)
+            inserted = _commit_scan_records(connection, batch, registered, conflicts,
+                                            identities, observations, registered_added)
         except sqlite3.OperationalError as error:
             if delay is None or pending or not _cannot_open(error):
                 # 重开过的连接调用方拿不到，在这里关掉；原连接关两次无妨。
@@ -783,12 +806,17 @@ def _commit_reopening(connection, db_path, batch, registered, conflicts, identit
                 raise
             LOGGER.warning("Scan write could not open the ledger journal (%s); reopening and retrying "
                            "%d rows in %.1fs", error, len(batch), delay)
-            registered.clear()
-            registered.update(known)
+            for key in registered_added:
+                del registered[key]
             connection.close()
             time.sleep(delay)
             connection = _open_ledger(db_path)
             relocator.connection = connection
+        else:
+            if local and inserted:
+                from .loudness_background import LoudnessQueue
+                LoudnessQueue(db_path).enqueue_assets(connection, inserted)
+            return connection, inserted
 
 
 def _scan_location(
@@ -798,7 +826,7 @@ def _scan_location(
     progress: Callable[[int, int], None] = lambda files, total_bytes: None,
     resume_state: dict | None = None,
     save_checkpoint: Callable[[dict], None] = lambda state: None,
-    read_directory=None, onerror=lambda error: None, new_only=False,
+    read_directory=None, onerror=lambda error: None, new_only=False, timings,
 ) -> ScanResult:
     """遍历 `root`（数据库中的路径格式）对应的本机目录，把文件元数据 upsert 进 `asset`。
 
@@ -816,7 +844,7 @@ def _scan_location(
         return completed
     ledger_root = PureWindowsPath(root)
     library_roots = tuple(chain.from_iterable(declared_roots.values()))
-    now = previous.get('scan_time') or time.strftime("%Y-%m-%d %H:%M:%S")
+    now, first_seen = _scan_stamps(previous.get('scan_time'), previous.get('scan_first_seen'))
     started = time.time()
     progress = _ScanProgress(progress)
     files = previous.get('files', 0)
@@ -828,21 +856,22 @@ def _scan_location(
     video_dirs = set(previous.get('video_dirs', []))
     pending = _pending_directories(previous, walk_root)
     batch: list[tuple] = []
-    from .library_new_assets import remember
     # 文件批次提交后保存文件名游标；同目录的配对资料随断点保留。
     def save_directory(directory=None, cursor=None, here=None):
         artwork_parents = {path_module.dirname(value) for value in [*pending, *([directory] if directory else [])]
                            if path_module.basename(value).casefold() in ARTWORK_DIRS}
         video_dirs.intersection_update(artwork_parents)
-        save_checkpoint(dict(mapping=mapping, scan_time=now, pending=list(pending), files=files,
-                             total_bytes=total, sidecars=skipped, subtitles=tracks,
-                             orphan_subtitles=orphans, new_ids=sorted(discovered), relocated_ids=sorted(relocator.moved),
-                             video_dirs=sorted(video_dirs),
-                             current_directory=directory, cursor=cursor, here=dict(here or {})))
+        timings.call('checkpoint_write', save_checkpoint, dict(
+            mapping=mapping, scan_time=now, scan_first_seen=first_seen,
+            timings=timings.snapshot(), pending=list(pending), files=files,
+            total_bytes=total, sidecars=skipped, subtitles=tracks,
+            orphan_subtitles=orphans, new_ids=sorted(discovered), relocated_ids=sorted(relocator.moved),
+            video_dirs=sorted(video_dirs),
+            current_directory=directory, cursor=cursor, here=dict(here or {})))
     # 写事务只在每批 upsert 到 commit 之间打开，遍历与 stat 都在两次 commit 之间，不持锁。
     connection = _open_ledger(db_path)
     try:
-        registered, conflicts = _registered_paths(connection, location, root)
+        registered, conflicts = timings.call('ledger_index', _registered_paths, connection, location, root)
         from .file_identity import FileIdentityIndex
         identities = FileIdentityIndex(db_path) if location == 'local' and not remote else None
         relocator = record_rehome.CodeRelocator(connection, location, root, walk_root,
@@ -851,7 +880,8 @@ def _scan_location(
         for conflict in conflicts.values():
             onerror(conflict)
             report(str(conflict))
-        for directory, entries in _walk(walk_root, pending, read_directory=read_directory, onerror=onerror):
+        for directory, entries in _walk(walk_root, pending, read_directory=read_directory, onerror=onerror,
+                                        timings=timings):
             checkpoint('scan')
             relative = _relative_directory(directory, walk_root)
             continuing = directory == previous.get('current_directory')
@@ -879,57 +909,65 @@ def _scan_location(
                 _follow_case_rename(connection, registered, conflicts, location, ledger_root, walk_root,
                                     ledger_path, Path(directory) / name, direct=read_directory is None)
                 try:
-                    stat = _scan_file_stat(connection, identities, registered, observations, location,
-                                           ledger_path, directory, entry, direct=read_directory is None,
-                                           relocate=partial(relocator.relocate, video_names=partial(_video_names, entries)))
+                    stat = timings.call(
+                        'file_registration', _scan_file_stat, connection, identities, registered, observations,
+                        location, ledger_path, directory, entry, direct=read_directory is None,
+                        relocate=partial(relocator.relocate, video_names=partial(_video_names, entries)))
                 except OSError as error:
                     onerror(error)
                     continue
                 mtime = time.strftime("%Y-%m-%d", time.localtime(stat.st_mtime))
                 here[name] = (stat.st_size, mtime)
                 batch.append((location, ledger_path, name, medium_of(name),
-                              stat.st_size, mtime, now, now))
+                              stat.st_size, mtime, first_seen, now))
                 files += 1
                 total += stat.st_size
-                progress(files, total)
+                timings.call('progress_update', progress, files, total)
                 if len(batch) >= BATCH_SIZE:
-                    connection, inserted_ids = _commit_reopening(connection, db_path, batch, registered, conflicts,
-                                                                 identities, observations, relocator)
+                    connection, inserted_ids = timings.call(
+                        'ledger_write', _commit_reopening, connection, db_path, batch, registered, conflicts,
+                        identities, observations, relocator)
                     discovered.update(inserted_ids)
                     save_directory(directory, name, here)
                     report(interface_text.text("server:labels.scan.progress", {
                         "seconds": f"{time.time() - started:5.0f}", "files": f"{files:,}",
                         "size": f"{total / 1024 ** 4:.2f}"}, interface_text.local_language()))
+            writing = time.monotonic()
             connection, inserted_ids = _commit_reopening(connection, db_path, batch, registered, conflicts,
                                                          identities, observations, relocator)
             directory_tracks, directory_orphans = _record_directory_subtitles(
                 connection, location, ledger_root.joinpath(*relative), here, conflicts, now)
             connection.commit()
+            timings.record('ledger_write', writing)
             discovered.update(inserted_ids)
-            remember(db_path, inserted_ids)
             tracks += directory_tracks
             orphans += directory_orphans
             save_directory()
-        connection, inserted_ids = _commit_reopening(connection, db_path, batch, registered, conflicts,
-                                                     identities, observations, relocator)
+        connection, inserted_ids = timings.call(
+            'ledger_write', _commit_reopening, connection, db_path, batch, registered, conflicts,
+            identities, observations, relocator)
         discovered.update(inserted_ids)
-        remember(db_path, inserted_ids)
         from .media_folders import path_predicate
         scope, parameters = path_predicate(location, root)
         new_ids = tuple(sorted(discovered))
+        writing = time.monotonic()
         reattached = len(record_rehome.reattach(connection, new_ids, now=now))
         acquired = len(wants.reconcile(connection, new_ids))
         folder_rules.apply_new(connection, new_ids)
         connection.commit()
+        timings.record('ledger_finalize', writing)
         gone = 0 if new_only else connection.execute(
             "SELECT COUNT(*) FROM asset a WHERE " + scope + " AND a.last_seen<?",
             (*parameters, now)).fetchone()[0]
     finally:
         connection.close()
-    checked = junk.isolate(db_path, roots=[(location, root)], asset_ids=list(new_ids) if new_only else None)
+    checked = timings.call('junk_check', junk.isolate, db_path, roots=[(location, root)],
+                           asset_ids=list(new_ids) if new_only else None,
+                           content_path=lambda path: walk_root.joinpath(*PureWindowsPath(path).relative_to(ledger_root).parts))
     result = ScanResult(location, root, files, total, time.time() - started, gone,
                         tracks, orphans, skipped, new_ids, reattached, acquired,
-                        checked['isolated'], checked['review'], len(conflicts), tuple(sorted(relocator.moved)))
+                        checked['isolated'], checked['review'], len(conflicts), tuple(sorted(relocator.moved)),
+                        timings=timings.snapshot())
     save_checkpoint({'mapping': mapping, 'result': asdict(result)})
     progress(files, total, force=True)
     report(result.summary())

@@ -57,7 +57,7 @@ RULES = (
     *((rule.prefix, ('changed',)) for rule in (*legacy_repairs.RULES, *legacy_repairs.CONFIRMS)),
     (follow_evidence.RECEIPT_PREFIX, ('files',)),
     *((job.prefix, ('changed',)) for job in follow_backfill.JOBS),
-    (cover_repair.RECEIPT_PREFIX, ('judged', 'recropped', 'faces')),
+    (cover_repair.RECEIPT_PREFIX, ('judged', 'recropped', 'faces', 'upgraded')),
 )
 #: 资料整理回执里不算「改动」的计数：重新探测、转人工与来源快照失效只是排队或让缓存重取，不是改了资料。
 _NOT_CHANGES = ('probe_retry', 'text_review', 'text_snapshots_invalidated')
@@ -161,7 +161,7 @@ def _cover_artwork(status: dict | None, rows) -> dict:
     if phase == 'ready' and status.get('covers'):
         return {'state': 'pending', 'covers': status['covers']}
     last = next((result for row_id, _, result in rows if row_id.startswith(cover_repair.RECEIPT_PREFIX)), None)
-    return ({'state': 'done', 'changed': sum(_count(last.get(key)) for key in ('judged', 'recropped', 'faces'))}
+    return ({'state': 'done', 'changed': sum(_count(last.get(key)) for key in ('judged', 'recropped', 'faces', 'upgraded'))}
             if last else {'state': 'none'})
 
 
@@ -281,9 +281,10 @@ def snapshot(connection, receipt: dict, *, cloud_pending: int, backup_directorie
            for rule in legacy_repairs.CONFIRMS},
         'cover-artwork': _cover_artwork(cover_repair_status, rows),
     }
+    follow_estimated = (follow_evidence_status or {}).get('phase') == 'ready'
     items = [{'id': key, 'group': group, 'title': interface_text.text(f'server:repairCenter.items.{key}.title'),
               'summary': interface_text.text(f'server:repairCenter.items.{key}.summary'), 'mode': mode, **facts[key]}
-             for key, mode, group in ITEMS if _touched(facts[key])]
+             for key, mode, group in ITEMS if _touched(facts[key]) or (key == 'follow-evidence' and follow_estimated)]
     groups = [group for group, _ in GROUPS]
     items.sort(key=lambda item: (groups.index(item['group']), _STATE_ORDER.get(item['state'], len(_STATE_ORDER))))
     return {'items': items, 'history': _history(rows, backup_directories)}

@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import re
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from peach.release_updates import changelog_notes
 from scripts import changelog
 from scripts.changelog import Commit, entry_for, group_entries, has_section, promote, render_body
 from scripts.version_bump import VersionError
@@ -138,6 +140,22 @@ class PromoteTests(unittest.TestCase):
                           fallback="### Added / 新增\n\n- 起草出来的那条")
         self.assertIn("- 起草出来的那条", updated)
 
+    def test_repeated_groups_are_merged_and_uncited_entries_without_a_source_are_refused(self):
+        """并集合并留下的重复分组在定版时并成一组；补不出编号的条目拒收，交人写。"""
+        cited = "**Interface**: Fixed a page (#9). / **界面**：修好一处界面（#9）。"
+        bare = "**Playback**: Fixed playback. / **播放**：修好播放。"
+        added = "**Library**: Added a view (#8). / **馆藏**：新增一个视图（#8）。"
+        body = (f"### Fixed / 修复\n\n- {cited}\n\n### Added / 新增\n\n- {added}\n\n"
+                f"### Fixed / 修复\n\n- {bare}\n\n")
+        document = BARE.replace("## [Unreleased]\n\n", "## [Unreleased]\n\n" + body, 1)
+        updated = self.promoted(document, version="0.59.0", reference=lambda line: "12")
+        section = changelog.section_of(updated, "0.59.0")
+        self.assertEqual(section.count("### Fixed / 修复"), 1)
+        self.assertLess(section.index("### Added"), section.index("### Fixed"))
+        self.assertIn(f"- {cited}\n- **Playback**: Fixed playback (#12). / **播放**：修好播放（#12）。", section)
+        with self.assertRaisesRegex(VersionError, "来源编号"):
+            self.promoted(document, version="0.59.0", reference=lambda line: None)
+
     def test_a_release_with_nothing_to_say_is_refused(self):
         with self.assertRaisesRegex(VersionError, "没有可记录的变化"):
             promote(BARE, "0.28.0", date="2026-09-07", repo=REPO, previous="v0.27.1")
@@ -153,6 +171,51 @@ class PromoteTests(unittest.TestCase):
             "[Unreleased]: https://github.com/owner/repo/compare/v0.27.1...HEAD\n", "")
         with self.assertRaisesRegex(VersionError, "链接"):
             self.promoted(without_link)
+
+
+#: 定版后未发布节是空的，两个分支各写一组分组，并集合并把两段原样前后拼接的样子。
+SEAM = BARE.replace("## [Unreleased]\n\n", (
+    "## [Unreleased]\n\n### Changed / 变更\n\n- main changed\n\n### Fixed / 修复\n\n- main fixed\n"
+    "### Added / 新增\n\n- worker added\n\n### Fixed / 修复\n\n- worker fixed\n\n"), 1)
+
+
+class TidyTests(unittest.TestCase):
+    def test_a_union_seam_becomes_one_group_each_in_order(self):
+        tidied = changelog.tidy_unreleased(SEAM)
+        self.assertIn("## [Unreleased]\n\n### Added / 新增\n\n- worker added\n\n### Changed / 变更\n\n"
+                      "- main changed\n\n### Fixed / 修复\n\n- main fixed\n- worker fixed\n\n## [0.27.1]", tidied)
+        self.assertEqual(tidied.split("## [0.27.1]")[1], SEAM.split("## [0.27.1]")[1], "已发布的节不动")
+        self.assertEqual(changelog.tidy_unreleased(tidied), tidied)
+
+    def test_entries_copied_twice_by_the_union_are_kept_once(self):
+        """一边重排过分组、另一边又加了条目时，并集合并会把挪动的条目拼成两份。"""
+        doubled = SEAM.replace("- worker fixed\n\n", "- worker fixed\n\n### Fixed / 修复\n\n- main fixed\n\n", 1)
+        self.assertEqual(changelog.tidy_unreleased(doubled), changelog.tidy_unreleased(SEAM))
+
+    def test_a_tidy_or_empty_section_is_left_as_it_is(self):
+        self.assertEqual(changelog.tidy_unreleased(DOCUMENT), DOCUMENT)
+        self.assertEqual(changelog.tidy_unreleased(BARE), BARE)
+
+    def test_blank_lines_between_entries_are_dropped(self):
+        """列表里夹一行空行，Markdown 就把整组渲染成段落间距；并集合并会把各分支的空行一起拼进来。"""
+        loose = DOCUMENT.replace(f"- {FIXED}\n", f"- {FIXED}\n\n- {FIXED.replace('Busy', 'Idle')}\n")
+        tidied = changelog.tidy_unreleased(loose)
+        self.assertIn(f"- {FIXED}\n- {FIXED.replace('Busy', 'Idle')}\n\n## [0.27.1]", tidied)
+
+    def test_a_missing_blank_line_is_restored_without_reordering_distinct_groups(self):
+        seam = DOCUMENT.replace(f"- {ADDED}\n\n### Fixed", f"- {ADDED}\n### Fixed")
+        self.assertEqual(changelog.tidy_unreleased(seam), DOCUMENT)
+        reordered = BARE.replace("## [Unreleased]\n\n", f"## [Unreleased]\n\n### Fixed / 修复\n\n- {FIXED}\n\n"
+                                 f"### Added / 新增\n\n- {ADDED}\n\n", 1)
+        self.assertEqual(changelog.tidy_unreleased(reordered), reordered)
+
+    def test_the_command_writes_the_file_only_when_it_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / changelog.CHANGELOG
+            path.write_bytes(SEAM.encode("utf-8"))
+            self.assertTrue(changelog.tidy(Path(folder)))
+            self.assertEqual(path.read_text(encoding="utf-8"), changelog.tidy_unreleased(SEAM))
+            self.assertFalse(changelog.tidy(Path(folder)))
 
 
 #: 定版检查用的一节：英文在前、中文在后的单条修复。
@@ -216,13 +279,19 @@ class SectionTests(unittest.TestCase):
                   "字" * (changelog.ENTRY_LIMIT - 2) + "[说明](docs/DOCKER.md#一键更新可选-watchtower)"), "0.8.0")
 
     def test_entries_after_0_58_0_must_cite_an_issue_or_pull_request(self):
-        """0.58.0 之后与 Unreleased 段的条目两半句末都带同样的 issue 或 PR 编号；跨仓库写 owner/repo#编号；更早的不追补。"""
+        """0.58.0 之后的条目两半句末都带同样的 issue 或 PR 编号；跨仓库写 owner/repo#编号；更早的不追补。
+        Unreleased 段可以先不写，定版时补；写了就要两半一致。"""
         bare = "**Interface**: Fixed a page. / **界面**：修好一处界面。"
-        for version in ("0.58.1", "0.59.0", changelog.UNRELEASED):
+        for version in ("0.58.1", "0.59.0"):
             with self.subTest(version=version), self.assertRaisesRegex(VersionError, "来源编号"):
                 changelog.require_labeled_entries(section(version, bare), version)
+        changelog.require_labeled_entries(section(changelog.UNRELEASED, bare), changelog.UNRELEASED)
+        with self.assertRaisesRegex(VersionError, "来源编号"):
+            changelog.require_labeled_entries(
+                section(changelog.UNRELEASED, "**Interface**: Fixed a page (#650). / **界面**：修好一处界面。"),
+                changelog.UNRELEASED)
         for english, chinese in (("(#651).", "（#651）。"), ("(#650, #651).", "（#650、#651）。"),
-                                 ("(peach-mitao/peach-userscript#28).", "（peach-mitao/peach-userscript#28）。")):
+                                 ("(peach-mitao/peach-roadmap#28).", "（peach-mitao/peach-roadmap#28）。")):
             with self.subTest(cited=english):
                 changelog.require_labeled_entries(
                     section("0.59.0", f"**Interface**: Fixed a page {english} / **界面**：修好一处界面{chinese}"),
@@ -235,6 +304,18 @@ class SectionTests(unittest.TestCase):
                 changelog.require_labeled_entries(section("0.59.0", entry), "0.59.0")
         changelog.require_labeled_entries(section("0.58.0", bare, date="2026-11-14"), "0.58.0")
 
+    def test_changes_of_separately_released_repositories_stay_in_their_own_changelogs(self):
+        """用户脚本、官网、演示站从自己的渠道更新：只引用它们编号的条目不进 Peach 的说明；Peach 也改了的引用 Peach 编号。"""
+        for repo in ("peach-userscript", "peach-site", "peach-demo"):
+            entry = (f"**Interface**: The button has a label (peach-mitao/{repo}#51). / "
+                     f"**界面**：按钮使用文字（peach-mitao/{repo}#51）。")
+            for version in (changelog.UNRELEASED, "0.59.0"):
+                with self.subTest(repo=repo, version=version), self.assertRaisesRegex(VersionError, "单独发版"):
+                    changelog.require_labeled_entries(section(version, entry), version)
+        changelog.require_labeled_entries(section("0.59.0", (
+            "**Sourcing**: Browser add reports the real pause reason (#883, peach-mitao/peach-userscript#49). / "
+            "**采集**：浏览器入库给出真实暂停原因（#883、peach-mitao/peach-userscript#49）。")), "0.59.0")
+
     def test_an_overlong_entry_in_an_older_release_also_blocks_the_release(self):
         """旧版本改写时也守住上限：任一已发布版本有超长条目，新版本就不能定版；旧版本没有标签也照样按字数算。"""
         current = section("0.8.0", "**Interface**: Fixed a page. / **界面**：修好一处界面。") + "\n"
@@ -242,6 +323,62 @@ class SectionTests(unittest.TestCase):
         with self.assertRaisesRegex(VersionError, "0.7.0："):
             changelog.require_labeled_entries(current + older, "0.8.0")
         changelog.require_labeled_entries(current + older.replace("字", "", 1), "0.8.0")
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.document = promote(DOCUMENT, "0.28.0", date="2026-09-07", repo=REPO, previous="v0.27.1")
+
+    def test_same_pr_can_describe_two_distinct_changes(self):
+        first = f"- {ADDED}"
+        second = f"- {FIXED}"
+        document = self.document.replace(first, changelog.with_reference(first, "8"))
+        document = document.replace(second, changelog.with_reference(second, "8"))
+        self.assertEqual(len(changelog.review_entries(document, "0.28.0")), 2)
+
+    def test_repeating_the_same_claim_with_different_sources_is_refused(self):
+        line = f"- {ADDED}"
+        document = self.document.replace(line, "\n".join(changelog.with_reference(line, ref) for ref in ("8", "9")))
+        with self.assertRaisesRegex(VersionError, "重复条目"):
+            changelog.review_entries(document, "0.28.0")
+
+    def test_baseline_and_reviewed_text_must_match_before_publication(self):
+        old = DOCUMENT.replace("> Fourth pre-release. / 第四个预发布。", f"- {ADDED}")
+        with mock.patch.object(changelog.version_bump, "git", return_value=old) as read:
+            review = changelog.review_checklist(self.root, self.document, "0.28.0", REPO, candidate="first")
+        read.assert_called_once_with(self.root, "show", "v0.27.1:CHANGELOG.md")
+        self.assertEqual(review["entries"][0]["related"], [{"version": "0.27.1", "text": f"- {ADDED}"}])
+        path = self.root / changelog.CHANGELOG_REVIEW
+        path.parent.mkdir()
+        path.write_text(json.dumps(review), encoding="utf-8")
+        with mock.patch.object(changelog, "review_candidate", return_value="first") as candidate:
+            with self.assertRaisesRegex(VersionError, "还有条目"):
+                changelog.require_review(self.root, self.document, "0.28.0")
+            for item in review["entries"]:
+                item["change"] = "Compared final behavior with the tagged release."
+            path.write_text(json.dumps(review), encoding="utf-8")
+            changelog.require_review(self.root, self.document, "0.28.0")
+            changed = self.document.replace("desktop shortcut switch", "shortcut menu")
+            with self.assertRaisesRegex(VersionError, "已变化"):
+                changelog.require_review(self.root, changed, "0.28.0")
+            candidate.return_value = "second"
+            with self.assertRaisesRegex(VersionError, "候选提交.*已变化"):
+                changelog.require_review(self.root, self.document, "0.28.0")
+
+    def test_finalizing_the_release_keeps_the_review_candidate(self):
+        responses = ['__version__ = "0.28.0"', "CHANGELOG.md\nsrc/peach/__init__.py", "first"]
+        with mock.patch.object(changelog.version_bump, "git", side_effect=responses) as git:
+            self.assertEqual(changelog.review_candidate(self.root, "0.28.0", "release"), "first")
+        self.assertEqual(git.call_args.args, (self.root, "rev-parse", "release^^{commit}"))
+
+    def test_fix_after_finalizing_becomes_the_review_candidate(self):
+        responses = ['__version__ = "0.28.0"', ".github/workflows/release.yml", "fixed"]
+        with mock.patch.object(changelog.version_bump, "git", side_effect=responses) as git:
+            self.assertEqual(changelog.review_candidate(self.root, "0.28.0", "fixed"), "fixed")
+        self.assertEqual(git.call_args.args, (self.root, "rev-parse", "fixed^{commit}"))
 
 
 class NotesTests(unittest.TestCase):
@@ -285,6 +422,36 @@ class NotesTests(unittest.TestCase):
             "Lead. / 导语。\n\n### Fixed / 修复\n\n- **Interface**: Pages A/B fixed (#1). / **界面**：甲／乙页修好（#1）。")
         self.assertEqual(english, "Lead.\n\n### Fixed\n\n- **Interface**: Pages A/B fixed (#1).")
         self.assertEqual(chinese, "导语。\n\n### 修复\n\n- **界面**：甲／乙页修好（#1）。")
+
+    def test_patch_highlights_include_selected_fixes_and_urgent_changes(self):
+        unreleased = DOCUMENT.replace(f"- {FIXED}", f"- {FIXED}\n"
+                                      "- **Playback**: Restore resume. / **播放**：恢复续播。"
+                                      + changelog.HIGHLIGHT_MARKER)
+        unreleased = unreleased.replace("## [0.27.1]", "### Security / 安全\n\n"
+                                       "- **Settings**: Protect saved tokens (#5). / **配置**：保护已保存的令牌（#5）。\n\n"
+                                       "### Breaking / 破坏性变化\n\n"
+                                       "- **Library**: Back up storage before upgrading (#6). / **馆藏**：升级前备份存储（#6）。\n\n"
+                                       "## [0.27.1]")
+        reference = mock.Mock(return_value="8")
+        released = promote(unreleased, "0.63.1", date="2026-11-28", repo=REPO,
+                           previous="v0.63.0", reference=reference)
+        reference.assert_any_call("- **Playback**: Restore resume. / **播放**：恢复续播。")
+        changelog.require_labeled_entries(released, "0.63.1")
+        body = changelog.notes(released, "0.63.1")
+        self.assertNotIn(changelog.HIGHLIGHT_MARKER, body)
+        self.assertIn("### Fixed\n\n- **Interface**: Busy hints say what is running (#8).", body)
+        self.assertEqual(changelog_notes(body), {
+            "en": [
+                {"title": "Settings", "text": "Protect saved tokens (#5)."},
+                {"title": "Library", "text": "Back up storage before upgrading (#6)."},
+                {"title": "Playback", "text": "Restore resume (#8)."},
+            ],
+            "zh-CN": [
+                {"title": "配置", "text": "保护已保存的令牌（#5）。"},
+                {"title": "馆藏", "text": "升级前备份存储（#6）。"},
+                {"title": "播放", "text": "恢复续播（#8）。"},
+            ],
+        })
 
     def test_a_version_without_a_section_cannot_be_released(self):
         with self.assertRaisesRegex(VersionError, "0.28.0"):
@@ -339,6 +506,69 @@ class RecordedMergeTests(unittest.TestCase):
         (self.root / name).write_text(subject, encoding="utf-8")
         self.git("add", "--", name)
         self.git("commit", "-q", "-m", subject)
+
+    def changelog_branch(self, name, entry, number):
+        """从当前主线开一个分支，在未发布节的修复组里加一条，再按集成的写法合回主线。"""
+        self.git("checkout", "-q", "-b", name, "master")
+        path = self.root / "CHANGELOG.md"
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "### Fixed / 修复\n\n", f"### Fixed / 修复\n\n- {entry}\n", 1), encoding="utf-8", newline="\n")
+        self.git("add", "--", "CHANGELOG.md")
+        self.git("commit", "-q", "-m", f"fix(web): {name}")
+        return number
+
+    def test_parallel_branches_add_entries_without_conflict_and_get_their_pull_request_numbers_at_release(self):
+        """两个分支各加一条：按并集合并不冲突；定版时没写编号的条目按引入它的合并提交补上。"""
+        first = "**Interface**: Fixed the first page. / **界面**：修好第一处界面。"
+        second = "**Playback**: Fixed the second page (#7). / **播放**：修好第二处界面（#7）。"
+        (self.root / ".gitattributes").write_text("CHANGELOG.md merge=union\n", encoding="utf-8", newline="\n")
+        (self.root / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [Unreleased]\n\n### Fixed / 修复\n\n"
+            "## [0.58.0] - 2026-11-14\n\n> Earlier. / 更早。\n\n"
+            "[Unreleased]: https://github.com/owner/repo/compare/v0.58.0...HEAD\n"
+            "[0.58.0]: https://github.com/owner/repo/releases/tag/v0.58.0\n", encoding="utf-8", newline="\n")
+        self.git("add", "--", ".gitattributes", "CHANGELOG.md")
+        self.git("commit", "-q", "-m", "docs: 变更日志")
+        self.changelog_branch("one", first, 41)
+        self.changelog_branch("two", second, 42)
+        self.git("checkout", "-q", "master")
+        for name, number in (("one", 41), ("two", 42)):
+            self.git("merge", "-q", "--no-ff", "-m", f"Merge branch '{name}' (#{number})", name)
+        document = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn(f"- {first}\n", document)
+        self.assertIn(f"- {second}\n", document)
+        self.assertNotIn("<<<<<<<", document)
+        self.assertEqual(changelog.merged_reference(self.root, f"- {first}"), "41")
+        changelog.release(self.root, "0.59.0", repo=REPO, spec="v0.1.0..HEAD", today="2026-11-26")
+        released = changelog.section_of((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), "0.59.0")
+        self.assertIn("- **Interface**: Fixed the first page (#41). / **界面**：修好第一处界面（#41）。", released)
+        self.assertIn(f"- {second}", released)
+        changelog.require_labeled_entries((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), "0.59.0")
+
+    def test_groups_written_on_both_sides_of_an_empty_section_repeat_until_tidied(self):
+        """定版后未发布节是空的，两边各写分组时并集合并只能前后拼接，整理一次才回到定版的形状。"""
+        (self.root / ".gitattributes").write_text("CHANGELOG.md merge=union\n", encoding="utf-8", newline="\n")
+        (self.root / "CHANGELOG.md").write_bytes(BARE.encode("utf-8"))
+        self.git("add", "--", ".gitattributes", "CHANGELOG.md")
+        self.git("commit", "-q", "-m", "docs: 变更日志")
+        for name, body in (("worker", "### Added / 新增\n\n- worker added\n\n### Fixed / 修复\n\n- worker fixed\n\n"),
+                           ("master", "### Changed / 变更\n\n- main changed\n\n### Fixed / 修复\n\n- main fixed\n\n")):
+            self.git("checkout", "-q", *(("-b", name) if name == "worker" else (name,)))
+            (self.root / "CHANGELOG.md").write_bytes(BARE.replace(
+                "## [Unreleased]\n\n", "## [Unreleased]\n\n" + body, 1).encode("utf-8"))
+            self.git("commit", "-q", "-am", f"fix(web): {name}")
+        self.git("checkout", "-q", "worker")
+        self.git("rebase", "-q", "master")
+        merged = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(merged, SEAM)
+        self.assertTrue(changelog.tidy(self.root))
+        self.assertEqual(changelog.section_of((self.root / "CHANGELOG.md").read_text(encoding="utf-8"),
+                                              changelog.UNRELEASED).count("### Fixed"), 1)
+
+    def test_this_repository_merges_its_changelog_by_union(self):
+        merged = subprocess.run(["git", "check-attr", "merge", "--", "CHANGELOG.md"], cwd=changelog.ROOT,
+                                check=True, capture_output=True, text=True, encoding="utf-8").stdout
+        self.assertEqual(merged.strip(), "CHANGELOG.md: merge: union")
 
     def test_only_commits_whose_changes_reached_master_are_drafted(self):
         self.git("checkout", "-q", "-b", "community")
@@ -442,6 +672,11 @@ class ShippedChangelogTests(unittest.TestCase):
     def test_the_unreleased_section_already_passes_the_release_checks(self):
         """分支写进「未发布」的条目在合入前就按定版的检查过一遍，缺编号、超长不留到发版时才发现。"""
         changelog.require_labeled_entries(self.document, changelog.UNRELEASED)
+
+    def test_the_unreleased_section_has_one_group_each_and_no_repeated_entries(self):
+        """并集合并留下的重复分组、重复条目和多余空行不等到定版：集成入口合入时整理，手工合并的用命令补上。"""
+        self.assertEqual(changelog.tidy_unreleased(self.document), self.document,
+                         "运行 python scripts/changelog.py --tidy 后提交")
 
     def test_every_released_section_passes_the_bilingual_checks(self):
         """历史版本也是英文在前：应用和 Release 页按同一规则拆分，旧版本不留只有中文的行。"""

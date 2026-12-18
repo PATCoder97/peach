@@ -2,17 +2,38 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Browser } from 'playwright-core';
-import { expectBody, settle } from './harness.ts';
+import { expectBody, settle, visit } from './harness.ts';
 import { ITEM, openItemPage } from './item-fixture.ts';
 import {
   DESKTOP, MOBILE, tokenColor, openAccess, settledRun, openActivity, qualityGoal, openQualityGoals,
-  openScraping, openProcessing, openCatalog, openCatalogBars, openCatalogFixture, RUNNING_JOB, FAILED_JOB,
+  openScraping, openProcessing, openCatalog, openCatalogBars, openCatalogFixture, catalogVideo, RUNNING_JOB, FAILED_JOB,
   installDesignBrowser, openReview, openJunkWith, junkItem,
 } from './design-fixture.ts';
 
 describe('设计决定：控件、状态与首页顶部', () => {
   let browser: Browser;
   installDesignBrowser((next) => { browser = next; });
+
+  it('客户端更新横幅的刷新和稍后按钮使用常规说明字阶', async () => {
+    const opened = await visit(browser, '/', DESKTOP, async page => {
+      await page.route('**/api/client-updates', route => route.fulfill({ json: {
+        runtime: { version: '99.0.0', build_id: 'updated' },
+        release: { state: 'current' },
+        update_job: { state: 'idle' },
+      } }));
+    });
+    try {
+      const banner = opened.page.locator('[data-client-update="refresh"]');
+      await banner.waitFor();
+      const labels = await banner.getByText(/^(刷新页面|稍后)$/).evaluateAll(nodes => nodes.map(node => {
+        const { fontSize, fontWeight, lineHeight } = getComputedStyle(node);
+        return [fontSize, fontWeight, lineHeight];
+      }));
+      assert.deepEqual(labels, [['12px', '400', '16px'], ['12px', '400', '16px']]);
+    } finally {
+      await opened.close();
+    }
+  });
 
   it('垃圾单项回收单击执行，全部回收在确认弹窗长按执行', { timeout: 60_000 }, async () => {
     for (const viewport of [DESKTOP, MOBILE]) {
@@ -35,13 +56,13 @@ describe('设计决定：控件、状态与首页顶部', () => {
           return route.fulfill({ json: { ok: true, changed: 1, ids: [2] } });
         });
         await page.locator('[data-junk-dispose-all]').click();
-        const confirm = page.locator('dialog[open] [data-hold-confirm]');
+        const confirm = page.locator('[data-confirm-modal] [data-hold-confirm]');
         await confirm.waitFor();
         await confirm.click();
         assert.deepEqual(disposed, []);
         await confirm.focus();
         await page.keyboard.down('Space');
-        await page.waitForFunction(() => !document.querySelector('dialog[open] [data-hold-confirm]'));
+        await page.waitForFunction(() => !document.querySelector('[data-confirm-modal] [data-hold-confirm]'));
         await page.keyboard.up('Space');
         assert.deepEqual(disposed, [{ kind: '', status: 'pending', expected: 1 }]);
       } finally {
@@ -81,10 +102,10 @@ describe('设计决定：控件、状态与首页顶部', () => {
         assert.equal(sameRow, !viewport.mobile, '足宽同排、窄屏换排');
         const divider = await filter.locator('[data-entity-sep]').evaluate(element => getComputedStyle(element).visibility);
         assert.equal(divider, viewport.mobile ? 'hidden' : 'visible');
-        await filter.getByRole('button', { name: /^已忽略/ }).click();
+        await filter.getByRole('radio', { name: /^已忽略/ }).click();
         await settle(opened.page);
         const geometry = await filter.evaluate(element => {
-          const button = element.querySelector('[data-entity-state][aria-pressed="true"]')!;
+          const button = element.querySelector('[data-entity-state][aria-checked="true"]')!;
           const pane = element.querySelector<HTMLElement>('[data-view-glide]')!;
           const active = button.getBoundingClientRect(), glass = pane.getBoundingClientRect();
           return { visible: !pane.hidden, delta: Math.abs(active.left - glass.left),
@@ -94,7 +115,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
         assert.equal(geometry.visible, true);
         assert.ok(geometry.delta < 1 && geometry.widthDelta < 1, JSON.stringify(geometry));
         assert.equal(geometry.overflow, false);
-        assert.equal(await filter.getByRole('button', { name: /^待处理/ }).count(), 1);
+        assert.equal(await filter.getByRole('radio', { name: /^待处理/ }).count(), 1);
       } finally {
         await opened.close();
       }
@@ -315,7 +336,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
     }
   });
 
-  it('常驻任务面在运行时使用中性色，失败时使用状态红并跨页保留', { timeout: 60_000 }, async () => {
+  it('常驻任务面在运行时使用中性色，失败时铺状态红底、正文仍是正文色，并跨页保留', { timeout: 60_000 }, async () => {
     const running = await openProcessing(browser, '/', RUNNING_JOB);
     try {
       const banner = running.page.locator('#toasts [data-processing-dock][role="status"]');
@@ -349,7 +370,8 @@ describe('设计决定：控件、状态与首页顶部', () => {
           return [...context.getImageData(0, 0, 1, 1).data];
         };
         return { base: paint(style.backgroundColor), tint: style.backgroundImage,
-          line: paint(style.borderTopColor), ink: paint(style.color),
+          line: paint(style.borderTopColor), ink: style.color,
+          glyph: getComputedStyle(element.querySelector('svg')!).color,
           button: getComputedStyle(element.querySelector('button[aria-expanded]')!).backgroundColor,
           link: getComputedStyle(element.querySelector('a')!).color };
       });
@@ -364,11 +386,10 @@ describe('设计决定：控件、状态与首页顶部', () => {
         assert.equal(surface.tint, `linear-gradient(${errorTint}, ${errorTint})`);
         assert.equal(surface.button, await tokenColor(failed.page, '.peach-react', '--color-background-primary-default'));
         assert.equal(surface.link, await tokenColor(failed.page, '.peach-react', '--color-text-secondary'));
-        for (const at of [0, 1, 2]) {
-          assert.ok(Math.abs(surface.line[at]! - surface.ink[at]!) <= 2,
-            `横幅的线没跟着语气走：线 ${surface.line} 与字 ${surface.ink} 不是同一个色`);
-        }
-        assert.ok(surface.line[3]! < surface.ink[3]!, '状态分隔线比正文更淡');
+        // 同 Note：语气由底色和图标承担，正文仍是正文色，外框不再另描一道语气色。
+        assert.equal(surface.ink, await tokenColor(failed.page, '.peach-react', '--color-text-primary'));
+        assert.equal(surface.glyph, await tokenColor(failed.page, '.peach-react', '--color-text-error-primary'));
+        assert.equal(surface.line[3], 0, '失败卡的外框是透明的');
       }
       // 数据管理子页继续保留同一趟尚未处理的失败提示。
       await failed.page.goto(new URL('/junk-files', failed.page.url()).href, { waitUntil: 'load' });
@@ -382,7 +403,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
     }
   });
 
-  it('扫描卡的进度条走焦点环色，底槽是三级底，任务在跑时同步键标为不可用但仍可聚焦', { timeout: 60_000 }, async () => {
+  it('扫描卡的进度条是 Board UI ProgressBar（强调色填充、按钮边框色底槽），任务在跑时同步键标为不可用但仍可聚焦', { timeout: 60_000 }, async () => {
     const opened = await openProcessing(browser, '/data-cleanup', RUNNING_JOB);
     try {
       const card = opened.page.locator('section[aria-label="扫描与采集"]');
@@ -390,12 +411,13 @@ describe('设计决定：控件、状态与首页顶部', () => {
       const bar = card.locator('[role="progressbar"]');
       assert.equal(await bar.getAttribute('aria-valuenow'), '38');
       assert.equal(await bar.getAttribute('aria-valuemax'), '100');
-      const fill = (at: number) =>
-        bar.locator('rect').nth(at).evaluate((element) => getComputedStyle(element).fill);
-      assert.equal(await fill(0),
-        await tokenColor(opened.page, '.peach-react', '--color-background-tertiary-default'));
-      assert.equal(await fill(1),
-        await tokenColor(opened.page, '.peach-react', '--color-border-focus-ring'));
+      const paint = await bar.evaluate((element) => {
+        const track = element.querySelector<HTMLElement>(':scope > div')!;
+        const fill = track.querySelector<HTMLElement>('span > span')!;
+        return { track: getComputedStyle(track).backgroundColor, fill: getComputedStyle(fill).backgroundColor };
+      });
+      assert.equal(paint.track, await tokenColor(opened.page, '.peach-react', '--color-border-button-default'));
+      assert.equal(paint.fill, await tokenColor(opened.page, '.peach-react', '--color-accent-500'));
       // 已有任务在跑只标 `aria-disabled`、不改 `disabled`：控件仍可聚焦，点了由卡片说明为什么没开始。
       const scan = card.getByRole('button', { name: '同步新增文件', exact: true });
       assert.equal(await scan.getAttribute('aria-disabled'), 'true');
@@ -478,7 +500,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
     try {
       const alert = opened.page.locator('#libraryProcessing [role="alert"]');
       await expectBody(opened.page, '/data-cleanup 处理失败提示', [alert], opened.problems);
-      await alert.locator('summary').click();
+      await alert.getByRole('button', { name: /^问题清单/ }).click();
       const list = alert.locator('ul');
       await list.waitFor({ state: 'visible', timeout: 5_000 });
       const geometry = await alert.evaluate((element) => {
@@ -607,8 +629,9 @@ describe('设计决定：控件、状态与首页顶部', () => {
   });
 
   it('数字首写静态、变值弹入；筛选读数原位淡入淡出并保留控件', { timeout: 60_000 }, async () => {
-    const opened = await openCatalogFixture(browser, (payload, url) => {
-      payload.total = url.searchParams.has('q') ? 34 : 12;
+    const results = Array.from({ length: 34 }, (_, index) => catalogVideo(91_100 + index));
+    const opened = await openCatalogFixture(browser, {
+      items: results.slice(0, 12), search: results,
     });
     try {
       await opened.page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -667,13 +690,11 @@ describe('设计决定：控件、状态与首页顶部', () => {
 
   it('五枚叠放头像浮于文字上展开，左缘与标题列不动', { timeout: 60_000 }, async () => {
     const names = Array.from({ length: 7 }, (_, index) => `演示演员 ${index + 1}`);
-    const opened = await openCatalogFixture(browser, (payload) => {
-      const item = payload.items[0];
-      if (!item) throw new Error('演示目录没有可替换的卡片');
-      item.creator = '';
-      item.performers = names;
-      item.performer_total = names.length;
-      item.performer_entities = names.map((name, index) => ({ id: 90_000 + index, name, has_image: false }));
+    const opened = await openCatalogFixture(browser, {
+      items: [catalogVideo(91_100, {
+        creator: '', performers: names, performer_total: names.length,
+        performer_entities: names.map((_, index) => ({ id: 90_000 + index, has_image: false })),
+      })],
     });
     try {
       await opened.page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -908,8 +929,9 @@ describe('设计决定：控件、状态与首页顶部', () => {
 
   it('首页版式默认小图，大图统一作品画面框，选择单独记住', { timeout: 60_000 }, async () => {
     /* 首张卡使用番号封面，第二张使用普通预览图。 */
-    const opened = await openCatalogFixture(browser, (payload) => {
-      Object.assign(payload.items[0], { is_jav: true, code: 'ABC-123', display_code: 'ABC-123', has_cover: true });
+    const opened = await openCatalogFixture(browser, {
+      items: [catalogVideo(91_100, { is_jav: true, code: 'ABC-123', display_code: 'ABC-123', has_cover: true }),
+        catalogVideo(91_101)],
     });
     const { page } = opened;
     const ratio = (index: number) => page.locator('#grid [data-media-grid] > [data-media-card][data-id]').nth(index).locator('[data-media-pic]')
@@ -934,31 +956,47 @@ describe('设计决定：控件、状态与首页顶部', () => {
     }
   });
 
-  it('首页标签：没加上去是 --field-ring-hover 的虚线，加上去是玻璃上那圈实线，视图不画虚线；触屏上排 48、视图与标签取紧凑档', { timeout: 60_000 }, async () => {
-    /* 虚线只说「这条筛选可加、此刻没加」，取 Vercel 筛选令牌未生效那一档；四枚视图恒有一枚生效，不画。
-       圆角同卡片、详情与交集条那一颗（`--tag-radius`）。触屏控件共用 30px 高度。 */
-    const opened = await openCatalogBars(browser);
+  it('首页筛选与排序对齐，浮窗边界与选项各留间距', { timeout: 60_000 }, async () => {
+    const opened = await openCatalogBars(browser, DESKTOP, 24);
     try {
       const { page } = opened;
-      const scope = '[data-catalog-filter]';
-      const ring = await tokenColor(page, scope, '--field-ring-hover');
-      const low = await tokenColor(page, scope, '--glass-low');
-      const edge = (selector: string) => page.locator(`${scope} ${selector}`).first().evaluate((element) => {
-        const style = getComputedStyle(element);
-        const probe = document.createElement('div');
-        probe.style.borderRadius = 'var(--tag-radius)';
-        element.append(probe);
-        const radius = getComputedStyle(probe).borderTopLeftRadius;
-        probe.remove();
-        return { style: style.borderTopStyle, color: style.borderTopColor, radius: style.borderTopLeftRadius === radius };
+      const trigger = page.locator('[data-catalog-filter] [data-table-column-filter="home-tags"]');
+      const view = page.locator('[data-catalog-filter] a[data-catalog-view]').first();
+      assert.equal(await trigger.evaluate(el => getComputedStyle(el).fontWeight),
+        await view.evaluate(el => getComputedStyle(el).fontWeight));
+      const sort = page.locator('[data-catalog-filter] [data-entity-sort="new"]');
+      const toolbar = await sort.evaluate(el => {
+        const row = el.closest('[data-entity-sorts]')!;
+        const filters = [...row.querySelectorAll('[data-filter-field], [data-entity-sort]')];
+        const typography = filters.map(field => {
+          const { fontFamily, fontSize, fontWeight, lineHeight, height } = getComputedStyle(field);
+          return [fontFamily, fontSize, fontWeight, lineHeight, height].join('|');
+        });
+        const separator = row.querySelector(':scope > [data-entity-sep]');
+        return { fontVariants: new Set(typography).size, separators: row.querySelectorAll('[data-entity-sep]').length,
+          afterIcons: separator?.previousElementSibling?.hasAttribute('data-folder-mode-toggle'),
+          beforeText: separator?.nextElementSibling?.hasAttribute('data-filter-fields') };
       });
-      assert.deepEqual(await edge('[data-catalog-tag][aria-pressed="false"]'), { style: 'dashed', color: ring, radius: true },
-        '没加上去的标签不是 --field-ring-hover 的虚线，或圆角不是 --tag-radius');
-      assert.notEqual((await edge('[data-catalog-view]')).style, 'dashed', '视图恒有一枚生效，不画虚线');
-      await page.locator(`${scope} [data-catalog-tag][aria-pressed="false"]`).first().click();
-      await page.locator(`${scope} [data-catalog-tag][aria-pressed="true"]`).waitFor({ timeout: 5_000 });
-      assert.deepEqual(await edge('[data-catalog-tag][aria-pressed="true"]'), { style: 'solid', color: low, radius: true },
-        '加上去的标签那圈线不是玻璃上的 --glass-low');
+      assert.deepEqual(toolbar, { fontVariants: 1, separators: 1, afterIcons: true, beforeText: true });
+      await sort.click();
+      const sortMenu = page.locator('[data-sort-direction-menu]');
+      await page.locator('[data-placement]:has([data-sort-direction-menu]):not([data-entering])').waitFor();
+      const gaps = await sortMenu.evaluate(el => {
+        const menu = el.closest('[data-placement]')!.getBoundingClientRect();
+        const divider = el.querySelector('[data-sort-menu-divider]')!.getBoundingClientRect();
+        const firstOption = el.querySelector('[data-filter-option="asc"]')!.getBoundingClientRect();
+        const toolbar = document.querySelector('[data-catalog-filter] [data-filter-glass]')!.getBoundingClientRect();
+        return { toToolbar: menu.top - toolbar.bottom, toChoice: firstOption.top - divider.bottom };
+      });
+      assert.ok(gaps.toToolbar >= 1 && gaps.toChoice >= 4, JSON.stringify(gaps));
+      await page.keyboard.press('Escape');
+      await trigger.click();
+      const menu = page.getByRole('dialog', { name: '标签', exact: true });
+      const track = menu.locator('[data-overlay-track="y"]:visible');
+      await track.waitFor();
+      const inset = await menu.evaluate(el => el.getBoundingClientRect().right);
+      const box = await track.boundingBox();
+      assert.ok(box && Math.abs(inset - (box.x + box.width)) <= 5, JSON.stringify({ inset, box }));
     } finally {
       await opened.close();
     }
@@ -971,7 +1009,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
           return element ? Math.round(element.getBoundingClientRect().height) : null;
         };
         return { coarse: matchMedia('(pointer: coarse)').matches, row: height('[data-filter-row="top"]'),
-          view: height('[data-catalog-view]'), tag: height('[data-catalog-tag]'),
+          view: height('[data-catalog-view]'), tag: height('[data-table-column-filter="home-tags"]'),
           compact: parseFloat(getComputedStyle(document.querySelector('[data-catalog-filter]')!).getPropertyValue('--control-h-compact')) };
       });
       assert.equal(heights.compact, 32);
@@ -981,7 +1019,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
     }
   });
 
-  it('首页换一批：头像、厂牌与标签原地藏起来只露一层微光，名字条收成 52px，四枚视图不盖', { timeout: 60_000 }, async () => {
+  it('首页换一批时头像和厂牌显示微光，视图和筛选入口保持可见', { timeout: 60_000 }, async () => {
     /* 框就是它们自己的框，零位移；`visibility:hidden` 的控件也不可聚焦。视图由 state 决定，这一趟不改它们。 */
     const opened = await openCatalogBars(browser);
     let release = () => {};
@@ -999,14 +1037,15 @@ describe('设计决定：控件、状态与首页顶部', () => {
           return { hidden: getComputedStyle(element).visibility, sheen: getComputedStyle(element, '::after').visibility,
             width: Math.round(element.getBoundingClientRect().width) };
         };
-        return { tag: read('[data-catalog-tag]'), ring: read('[data-tier-ring]'), name: read('[data-tier-name]'),
+        return { tag: read('[data-table-column-filter="home-tags"]'), ring: read('[data-tier-ring]'), name: read('[data-tier-name]'),
           studio: read('[data-tier-studio]'), view: read('[data-catalog-view]') };
       });
-      for (const key of ['tag', 'ring', 'name', 'studio'] as const) {
+      for (const key of ['ring', 'name', 'studio'] as const) {
         assert.equal(shown[key]?.hidden, 'hidden', `换一批时${key}没有藏起来：${JSON.stringify(shown[key])}`);
         assert.equal(shown[key]?.sheen, 'visible', `换一批时${key}上没有那层微光：${JSON.stringify(shown[key])}`);
       }
       assert.equal(shown.name?.width, 52, '名字条没有收成首屏骨架那一宽');
+      assert.equal(shown.tag?.hidden, 'visible');
       assert.equal(shown.view?.hidden, 'visible', '视图不随这一趟变，不该盖');
     } finally {
       release();

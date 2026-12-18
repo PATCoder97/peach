@@ -180,6 +180,29 @@ class BrowserTests(unittest.TestCase):
                          ("115", "/115/Movies", "ABC-123", "browser:" + PAGE))
         self.assertEqual(self.downloads.store.submissions(task.id)[0]["outcome"], "submitted")
 
+    def test_one_click_download_uses_the_configured_edition_before_quality(self):
+        from peach.magnet_chain import Fetcher, _normalise, CHAIN
+        from peach.web_resource_search import auto_resource_search
+
+        preferred_hash = "e" * 40
+        old = _normalise({"uri": MAGNET, "name": "ABC-123 2160p"}, CHAIN[0], "ABC-123")
+        preferred = _normalise({
+            "uri": f"magnet:?xt=urn:btih:{preferred_hash}", "name": "ABC-123-LTX 720p",
+        }, CHAIN[1], "ABC-123")
+        self.downloads.save_settings({
+            **self.downloads.config.payload(), "edition_preferences": ["uncensored-crack"],
+        }, {})
+        self.service.search = auto_resource_search
+        self.add()
+        with patch.object(Fetcher, "__init__", return_value=None), patch.object(Fetcher, "close"), \
+                patch.object(Fetcher, "manko", return_value=[old]), \
+                patch.object(Fetcher, "javdb", return_value=[preferred]), \
+                patch.object(Fetcher, "sukebei", return_value=[]), patch.object(Fetcher, "javbus", return_value=[]):
+            self.assertTrue(self.service.process_one())
+        result = self.status().json()
+        self.assertEqual(result["state"], "submitted")
+        self.assertEqual(self.downloads.store.get(result["task_id"]).info_hash, preferred_hash)
+
     def test_manual_number_queues_without_sending_the_source_page(self):
         response = self.client.post('/api/jav-browser', headers=self.script_headers,
                                     json={'code': 'ABC-123', 'manual': True})
@@ -407,6 +430,69 @@ class BrowserTests(unittest.TestCase):
         self.assertTrue(set(no_match) | set(pending) <= set(restored.rows))
         self.assertEqual(len(self.queue_backups()), 1)
         self.assertIn("dropped 51 ", logs.output[0])
+
+    def test_pair_without_download_channel_checks_library_and_rejects_new_downloads(self):
+        self.configure("disable")
+        self.downloads.channel_catalog = lambda: {"providers": [], "problems": []}
+        response = self.configure("enable", "")
+        self.assertEqual(response.status_code, 200, response.text)
+        paired = response.json()
+        self.assertTrue(paired["enabled"])
+        self.assertEqual(paired["active_provider"], "")
+        self.script_headers["Authorization"] = "Bearer " + paired["token"]
+        with self.app.state.web_contract.database.write_transaction() as connection:
+            connection.execute("INSERT INTO asset(path,name,location,medium,code) VALUES(?,?,?,?,?)",
+                               ("R:\\Media\\ABC-123.mp4", "ABC-123.mp4", "local", "video", "ABC-123"))
+        self.assertEqual(self.status().json()["state"], "owned")
+        rejected = self.add("XYZ-456", manual=True, source_url="")
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        self.assertEqual(rejected.json()["message_code"], "errors.javBrowser.channelNotConfigured")
+        self.assertNotIn("XYZ-456", self.service.rows)
+        self.service.search.assert_not_called()
+        self.remote.submit.assert_not_called()
+
+    def test_reconnecting_one_browser_keeps_other_browsers_and_legacy_pairs(self):
+        browser, other = "1" * 32, "2" * 32
+
+        def step(action, device, token=None):
+            body = {"action": action, "browser": device}
+            if token:
+                body["token"] = token
+            return self.service.configure(body)
+
+        one, two = (step("pair", device)["token"] for device in (browser, other))
+        for device, token in ((browser, one), (other, two)):
+            self.assertFalse(self.service.authorized(token))
+            step("confirm", device, token)
+            step("activate", device, token)
+        replacement = step("pair", browser)["token"]
+        step("confirm", browser, replacement)
+        self.assertTrue(self.service.authorized(one))
+        self.assertTrue(self.service.authorized(two))
+        restarted = JavBrowser(self.service.contract, search=self.service.search)
+        self.assertTrue(restarted.authorized(replacement))
+        self.assertFalse(restarted.authorized(one))
+        self.assertTrue(restarted.authorized(two))
+        self.assertTrue(restarted.authorized(self.token))
+        self.assertEqual(self.configure("destination", "").status_code, 200)
+        self.assertEqual(self.configure("destination", "115").status_code, 200)
+        for token in (self.token, two, replacement):
+            self.assertTrue(self.service.authorized(token))
+        self.configure("disable")
+        self.assertFalse(any(self.service.authorized(token) for token in (self.token, two, replacement)))
+
+    def test_expired_pairing_does_not_replace_an_existing_credential(self):
+        browser = "3" * 32
+        path = "/api/configuration/jav-browser"
+        with patch("peach.jav_browser.time", Mock(monotonic=lambda: 100)):
+            pending = self.client.post(path, headers=self.headers, json={"action": "pair", "browser": browser})
+        token = pending.json()["token"]
+        with patch("peach.jav_browser.time", Mock(monotonic=lambda: 221)):
+            expired = self.client.post(path, headers=self.headers, json={"action": "confirm", "browser": browser, "token": token})
+        self.assertEqual(expired.status_code, 400, expired.text)
+        self.assertEqual(expired.json()["message_code"], "errors.javBrowser.invalidPairing")
+        self.assertFalse(self.service.authorized(token))
+        self.assertTrue(self.service.authorized(self.token))
 
     def test_owned_video_is_not_queued_or_searched(self):
         with self.app.state.web_contract.database.write_transaction() as connection:
@@ -646,7 +732,7 @@ class BrowserTests(unittest.TestCase):
         self.service.process_one()
         status = self.status().json()
         self.assertEqual((status["state"], status["retry_attempt"], status["message"]),
-                         ("queued", 1, "JavDB 未取得，等待自动重试"))
+                         ("queued", 1, "JavDB 搜索失败，等待自动重试"))
         self.assertEqual(status["retry_at"], dl.iso(now[0] + 900))
         self.assertEqual(self.wants(), [])
         # 只是一个来源没答复，不暂停整条队列：下一个番号照常搜索。
@@ -658,7 +744,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.service.search.call_count, 8)
         status = self.status().json()
         self.assertEqual((status["state"], status["retry_exhausted"]), ("failed", True))
-        self.assertEqual(status["message"], "JavDB 自动重试 3 次后仍未取得，请在 Peach 检查来源后重试")
+        self.assertEqual(status["message"], "JavDB 自动重试 3 次后仍无法完成搜索")
         self.assertNotIn("sources_complete", self.service.rows["ABC-123"])
         self.assertEqual(self.wants(), [])
         now[0] += 3600
@@ -675,7 +761,7 @@ class BrowserTests(unittest.TestCase):
         self.service.process_one()
         status = self.status().json()
         self.assertEqual((status["state"], status["message"]),
-                         ("no_match", "其余来源没找到；JavDB 暂时访问不了，恢复后自动补查"))
+                         ("no_match", "其余来源没找到。JavDB 搜索失败，恢复后自动补查"))
         self.assertNotIn("retry_at", status)
         self.assertEqual(self.wants(), [("ABC-123", "code", "wanted")])
         with self.service.contract.database.read_connection() as connection:
@@ -898,7 +984,9 @@ class BrowserTests(unittest.TestCase):
         waiting = self.status().json()
         self.assertEqual((waiting["state"], waiting["paused"]["failure"]), ("queued", "config"))
         paused = self.listed()["paused"]
-        self.assertEqual([(row["reason"], row["tone"]) for row in paused], [("网盘配置或登录有问题", "error")])
+        self.assertEqual([(row["reason"], row["tone"]) for row in paused],
+                         [("还没有填 CloudDrive2 的 API 令牌", "warning")])
+        self.assertEqual(waiting["message"], paused[0]["message"])
         self.assertFalse(self.service.process_one())
         # 令牌补上后，到了试探时间拿同一个磁力再交一次。
         self.remote.submit.side_effect = None
@@ -907,6 +995,30 @@ class BrowserTests(unittest.TestCase):
         self.service.process_one()
         self.assertEqual(self.status().json()["state"], "submitted")
         self.assertEqual(self.remote.submit.call_count, 2)
+
+    def test_cloud_probe_connection_failure_is_visible_until_the_channel_is_reachable(self):
+        catalog = self.downloads.channel_snapshot()
+        unavailable = dl.DownloadError("network", "errors.downloadsClouddrive.unreachable", {
+            "action": {"code": "labels.downloadsClouddrive.action.verifyToken"}, "details": "Connection refused"})
+        self.downloads.channel_catalog = lambda: {
+            "providers": [], "problems": [], "channel_errors": {"clouddrive": unavailable}}
+        self.add()
+        self.assertTrue(self.service.process_one())
+        waiting = self.status().json()
+        paused = self.listed()["paused"][0]
+        self.assertEqual((waiting["state"], paused["failure"], paused["tone"]), ("queued", "network", "warning"))
+        self.assertEqual(paused["reason"], "CloudDrive2 拒绝连接")
+        self.assertEqual(waiting["paused"]["message"], paused["message"])
+        self.service.search.assert_not_called()
+
+        self.downloads.channel_catalog = lambda: catalog
+        self.service.search.return_value = {"items": []}
+        start = self.downloads.clock()
+        self.downloads.clock = lambda: start + 601
+        self.assertTrue(self.service.process_one())
+        self.assertEqual(self.status().json()["state"], "no_match")
+        self.assertEqual(self.listed()["paused"], [])
+        self.remote.submit.assert_not_called()
 
     def test_an_unavailable_search_source_pauses_the_whole_queue(self):
         self.service.search.return_value = {"items": [], "state": "unavailable", "retry_after": 300}
@@ -935,12 +1047,40 @@ class BrowserTests(unittest.TestCase):
         for code in ("ABC-123", "ABC-124"):
             self.add(code)
         self.service.process_one()
-        self.assertEqual(self.service.rows["ABC-123"]["message"], "JavDB 未取得，等待自动重试")
+        self.assertEqual(self.service.rows["ABC-123"]["message"], "JavDB 搜索失败，等待自动重试")
         for code in ("ABC-123", "ABC-124"):
             status = self.client.get("/api/jav-browser", params={"code": code}, headers=self.script_headers).json()
-            self.assertEqual(status["message"], "JavDB 未取得，已暂停；到时自动继续")
+            self.assertEqual(status["message"], "JavDB 搜索失败，已暂停；到时自动继续")
         self.assertEqual([(row["reason"], row["message"]) for row in self.listed()["paused"]],
-                         [("JavDB 未取得", "JavDB 未取得，已暂停；到时自动继续")])
+                         [("JavDB 搜索失败", "JavDB 搜索失败，已暂停；到时自动继续")])
+
+    def test_a_search_pause_explains_the_connection_failure_on_the_list_and_in_details(self):
+        from peach.coded_text import Said
+
+        failure = Said('labels.magnetChain.sourceFailed', source='sukebei',
+                       error=Said('labels.resourceSearch.connectionFailed'))
+        self.service.search.return_value = {"items": [], "state": "error", "retry_after": 0,
+                                            "unfetched_sources": ["sukebei"], "source_failures": [failure],
+                                            "connection_checks": ["sukebei"]}
+        self.add()
+        self.service.process_one()
+        row = self.service.rows["ABC-123"]
+        self.assertEqual(row["message"], "sukebei：无法访问，等待自动重试")
+        self.assertEqual(row["message_params"]["error"]["params"]["failures"], [failure.phrase])
+        expected = "sukebei：无法访问，已暂停；到时自动继续"
+        self.assertEqual(self.status().json()["message"], expected)
+        self.assertEqual(self.listed()["paused"][0]["message"], expected)
+        recovery = {"kind": "source_connection", "source": "sukebei"}
+        self.assertEqual(self.status().json()["paused"]["recovery"], recovery)
+        self.assertEqual(self.listed()["paused"][0]["recovery"], recovery)
+
+    def test_a_saved_search_retry_without_failure_details_uses_the_updated_message(self):
+        self.add()
+        self.service.rows["ABC-123"].update(
+            message="sukebei 未取得，等待自动重试", message_code="labels.javBrowser.sourcesWaiting",
+            message_params={"sources": "sukebei"})
+        self.assertEqual(self.status().json()["message"], "sukebei 搜索失败，等待自动重试")
+        self.assertEqual(self.service.rows["ABC-123"]["message"], "sukebei 未取得，等待自动重试")
 
     def test_a_search_pause_without_a_source_to_name_says_the_search_error(self):
         self.service.search.return_value = {"items": [], "state": "unavailable", "retry_after": 300,
@@ -1283,6 +1423,36 @@ class BrowserTests(unittest.TestCase):
         self.service.search.assert_not_called()
         self.remote.submit.assert_not_called()
 
+    def test_paired_userscript_can_queue_and_submit_to_qbittorrent(self):
+        target = "D:/Media/Peach"
+        self.downloads.config = dl.DownloadConfig(
+            qbittorrent_address="http://127.0.0.1:8085",
+            qbittorrent_save_path=target,
+            qbittorrent_media_root=r"R:\Media\Peach",
+        )
+        self.downloads.credentials.save(
+            dl.QBITTORRENT_CREDENTIAL, {"username": "test-only", "password": "test-only"})
+        catalog = Mock(return_value={
+            "providers": [{**self.downloads._provider_state("qbittorrent"), "kind": "local"}],
+            "problems": [],
+        })
+        self.downloads.channel_catalog = catalog
+        paired = self.configure("rotate", provider="qbittorrent")
+        self.assertEqual(paired.status_code, 200, paired.text)
+        self.script_headers["Authorization"] = "Bearer " + paired.json()["token"]
+        catalog.reset_mock()
+
+        added = self.add()
+        self.assertEqual(added.status_code, 200, added.text)
+        self.assertEqual(added.json()["state"], "queued")
+        catalog.assert_not_called()
+        self.remote.submit.assert_not_called()
+
+        self.assertTrue(self.service.process_one())
+        task = self.downloads.store.get(self.status().json()["task_id"])
+        self.assertEqual((task.provider, task.target), ("qbittorrent", target))
+        self.remote.submit.assert_called_once_with(dl.parse_magnet(MAGNET), target)
+
     def test_slow_submission_allows_status_and_retains_inflight_task_when_disabled(self):
         self.add()
         started, finish, queried = threading.Event(), threading.Event(), threading.Event()
@@ -1470,21 +1640,34 @@ class BrowserTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 identify_source("https://publisher.example/unrelated/ssis00519")
 
-    def test_installer_is_available_without_an_admin_token(self):
-        response = self.client.get("/integrations/peach-jav.user.js")
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.text.startswith("// ==UserScript=="))
-        self.assertIn("application/javascript", response.headers["content-type"])
-        self.assertNotIn(self.token, response.text)
-        self.assertNotIn("__PEACH_JAV_SITES__", response.text)
-        self.assertNotIn("__PEACH_JAV_MATCHES__", response.text)
-        for host in ("javdb.com", "javbus.com", "javlibrary.com", "dmm.co.jp"):
-            self.assertIn(f"// @match        https://{host}/*", response.text)
+    def test_installer_opens_the_public_sleazy_release_without_an_admin_token(self):
+        response = self.client.get("/integrations/peach-jav.user.js", follow_redirects=False)
+        self.assertEqual(response.status_code, 307)
         directory = PROJECT_ROOT / "web" / "integrations"
         release = json.loads((directory / "jav-userscript-release.json").read_text(encoding="utf-8"))
-        self.assertEqual(hashlib.sha256(response.content).hexdigest(), release["files"]["peach-jav.user.js"])
+        self.assertEqual(response.headers["location"], release["install_url"])
+        self.assertTrue(release["install_url"].startswith("https://update.sleazyfork.org/scripts/600821/"))
+        self.assertNotIn(self.token, response.headers["location"])
+        self.assertEqual(hashlib.sha256((directory / "peach-jav.user.js").read_bytes()).hexdigest(),
+                         release["files"]["peach-jav.user.js"])
         self.assertEqual(hashlib.sha256((directory / "jav-sites.json").read_bytes()).hexdigest(),
                          release["files"]["jav-sites.json"])
+
+    def test_public_release_reads_sleazy_and_reports_an_unavailable_version(self):
+        import httpx
+        from peach.client_updates import SLEAZY_METADATA
+        path = "/api/configuration/jav-browser/release"
+        for payload, expected in [({"id": 600821, "version": "0.7.23"}, "0.7.23"),
+                                  ({"id": 17, "version": "1.2.3"}, None), ({}, None), (None, None)]:
+            def remote(request, payload=payload):
+                self.assertEqual(str(request.url), SLEAZY_METADATA)
+                self.assertNotIn("authorization", request.headers)
+                if payload is None:
+                    raise httpx.ConnectError("offline", request=request)
+                return httpx.Response(200, json=payload)
+            with self.subTest(payload=payload), patch("peach.client_updates.http_client", return_value=httpx.Client(
+                    transport=httpx.MockTransport(remote))):
+                self.assertEqual(self.client.get(path, headers=self.headers).json(), {"version": expected})
 
     def test_official_product_identification_is_read_only_and_uses_catalog_rules(self):
         cases = {

@@ -46,6 +46,7 @@ class Issue:
     retry: str | None = None
     #: 重试接口在只读端会被写入端闸门挡掉，界面据此把按钮置灰。
     retry_available: bool = False
+    severity: str = "error"
 
 
 def _stamp(moment: float) -> str:
@@ -72,16 +73,11 @@ def _downloads(_state, contract, _config) -> list[Issue]:
     service = getattr(contract, "downloads", None)
     if service is None or not service.available:
         return []
-    from .downloads import TRACKED_STATES
-    marks = ",".join("?" * len(TRACKED_STATES))
-    with contract.database.read_connection() as connection:
-        (count,) = connection.execute(
-            f"SELECT count(*) FROM download_task WHERE state IN ({marks}) "
-            "AND coalesce(failure_detail, '') <> ''", tuple(TRACKED_STATES)).fetchone()
+    count = service.store.count(reconciliation=True)
     if not count:
         return []
-    return [Issue("downloads", "labels.backgroundIssues.downloads.title", "/tasks#cloudDownloads", "labels.backgroundIssues.downloads.link",
-                  title_params={"count": count})]
+    return [Issue("downloads", "labels.backgroundIssues.downloads.title", "/tasks?downloads=reconciliation#cloudDownloads",
+                  "labels.backgroundIssues.downloads.link", title_params={"count": count}, severity="warning")]
 
 
 def _scheduler(attribute: str, key: str, title: str, href: str, link_label: str, retry: str):
@@ -166,10 +162,50 @@ def _face_models(_state, contract, _config) -> list[Issue]:
                   since=status["failed_at"], retry=status["retry_url"], retry_available=True)]
 
 
+def _media_mounts(state, _contract, _config) -> list[Issue]:
+    monitor = getattr(state, "mount_reachability", None)
+    if monitor is None:
+        return []
+    summary = monitor.summary()
+    if summary["state"] != "degraded":
+        return []
+    return [Issue("media-mounts", "labels.backgroundIssues.mediaMounts.title",
+                  "/settings/diagnostics", "labels.backgroundIssues.mediaMounts.link")]
+
+
+def _source_auth(_state, contract, _config) -> list[Issue]:
+    root = getattr(contract, "follow_secrets_root", None)
+    if root is None:
+        return []
+    from .scraping_access import SOURCES, source_checks
+    rows = []
+    for source, source_info in SOURCES.items():
+        checks = source_checks(root, source)
+        connection = checks.get("connection", {})
+        metadata = checks.get("metadata", {})
+        latest = max((connection, metadata), key=lambda check: check.get("checked_at", 0))
+        if latest.get("reason") == "auth_required":
+            rows.append(Issue(f"source-auth:{source}", "labels.backgroundIssues.sourceAuth.title",
+                              f"/sources#source-{source}", "labels.backgroundIssues.sourceAuth.link",
+                              title_params={"source": str(source_info["label"])}, severity="warning"))
+    return rows
+
+
+def _media_capacity(state, _contract, _config) -> list[Issue]:
+    service = getattr(state, "upgrade_repairs", None)
+    if service is None or not service.media_paused():
+        return []
+    return [Issue("media-capacity", "labels.backgroundIssues.mediaCapacity.title",
+                  "/settings/maintenance#upgradeRepairs", "labels.backgroundIssues.mediaCapacity.link")]
+
+
 Provider = Callable[[Any, Any, Any], Iterable[Issue]]
 
 PROVIDERS: tuple[Provider, ...] = (
     _network,
+    _media_mounts,
+    _media_capacity,
+    _source_auth,
     _tunnel,
     _scheduler("follow_scheduler", "follow-schedule", "labels.backgroundIssues.followSchedule.title",
                "/settings/subscriptions#followScheduleSetting", "labels.backgroundIssues.followSchedule.link", "/api/follow/schedule/run"),

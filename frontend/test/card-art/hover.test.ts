@@ -13,7 +13,8 @@ function card(): HTMLElement {
   return el;
 }
 
-const enter = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mouseenter'));
+const enter = (el: Element, relatedTarget: Element | null = null) =>
+  el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget }));
 const leave = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mouseleave'));
 
 beforeEach(() => {
@@ -54,6 +55,20 @@ describe('悬停放大设置', () => {
     expect(el.hasAttribute('data-longhover')).toBe(false);
   });
 
+  it('移入署名时收起作品预览，回到封面时重新开始', () => {
+    const el = card();
+    el.insertAdjacentHTML('beforeend', '<div data-media-meta><button data-media-who>艺人</button></div>');
+    const picture = el.querySelector('[data-media-pic]')!;
+    const artist = el.querySelector('[data-media-who]')!;
+    wireHover(el, { id: 7, location: 'pikpak', has_thumb: true });
+    enter(artist);
+    expect(el.querySelector('img.ui-hvframes')).toBeNull();
+    enter(picture, artist);
+    expect(el.querySelector('img.ui-hvframes')).not.toBeNull();
+    enter(artist, picture);
+    expect(el.querySelector('img.ui-hvframes')).toBeNull();
+  });
+
   it('计时中关闭后不进入放大状态：延时到点时再读一次设置', () => {
     settings.hoverDelaySeconds = 3;
     const el = card();
@@ -67,6 +82,17 @@ describe('悬停放大设置', () => {
 });
 
 describe('远端源只扫接触印相', () => {
+  it('计费的本地或 SMB 来源也只用缓存预览帧', () => {
+    for (const location of ['local', 'smb']) {
+      const el = card();
+      wireHover(el, { id: 7, location, cost: 'metered', has_thumb: true });
+      enter(el);
+      expect(el.querySelector('video')).toBeNull();
+      expect(el.querySelector('img.ui-hvframes')?.getAttribute('src')).toBe('/poster?id=7&c=4');
+      leave(el);
+    }
+  });
+
   it('叠一层扫视图，不碰封面那张图；移开就撤掉', () => {
     const el = card();
     el.querySelector('[data-media-pic]')!.innerHTML = '<img class="poster cover" src="/cover?code=A">';

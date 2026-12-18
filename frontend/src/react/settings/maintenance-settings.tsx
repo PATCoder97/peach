@@ -1,6 +1,4 @@
-/* 「应用与维护」的后半段：存储空间、数据上传、运行信息、新手教程与卸载。少改的隐私开关和只读信息在后，
- * 卸载是不可逆动作，留在整组最后。 */
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { confirmModal } from '@peach/legacy/ui';
 
 import { SettingsCard, SettingsRow } from '@/components/application/settings/settings-rows';
@@ -13,14 +11,17 @@ import type {
   AutomaticUpdateState, ConfigurationFact, ConfigurationGroupProps, ConfigurationProps, UninstallState,
 } from '../bundle';
 import { PathLine } from '../components/path-line';
-import { groupRoot } from './configuration-panel';
+import { SectionToc, type TocEntry } from '../components/section-toc';
+import { StartupSettingsSection } from './general-settings';
 import { LedgerBackupSettings } from './ledger-backup-settings';
+import { BackgroundWorkSettings } from './background-work-settings';
+import { ReleaseUpdates } from './release-updates';
 import { RetentionSettings } from './retention-settings';
-import { LibrarySharingSettings } from './library-sharing-settings';
-import { SeedSharingSettings } from './seed-sharing-settings';
+import { CommunitySharingSettings } from './community-sharing-settings';
 import { RemoteReportingSettings } from './remote-reporting-settings';
 import { Disclosure, ErrorText, ExternalLink, Fact, FactList, Footer, Help, Rows, Section, Stack } from './section';
 import { StorageSettings } from './storage-settings';
+import { UpgradeRepairs } from './upgrade-repairs';
 import { busyProps, useAction } from './use-action';
 import { localizedFact } from './coded-text';
 import { codedText, serverText } from '../../core/server-text';
@@ -28,25 +29,50 @@ import { t } from '../../i18n';
 
 const INTERVALS = [['6', t('settings:automaticUpdates.every6Hours')], ['24', t('settings:automaticUpdates.daily')], ['168', t('settings:automaticUpdates.weekly')]] as const;
 
+function MaintenanceGroup({ entry, children }: { entry: TocEntry; children: ReactNode }) {
+  return <section id={entry.id} aria-labelledby={`${entry.id}-title`} className="flex min-w-0 flex-col gap-3">
+    <h3 id={`${entry.id}-title`} className="px-3 text-title-3-medium text-text-primary"><span>{entry.label}</span></h3>
+    <div className="flex min-w-0 flex-col gap-6">{children}</div>
+  </section>;
+}
+
 export function MaintenanceSettings(
-  { data, receipt, reopenTutorial, panel }: ConfigurationGroupProps & Pick<ConfigurationProps, 'reopenTutorial'>,
+  { data, receipt, reopenTutorial, active }: ConfigurationGroupProps & Pick<ConfigurationProps, 'reopenTutorial'> & { active: boolean },
 ) {
+  const updates = { id: 'maintenance-updates', label: t('settings:maintenanceGroups.updates') };
+  const runtime = { id: 'maintenance-runtime', label: t('settings:maintenanceGroups.runtime') };
+  const backups = { id: 'maintenance-backups', label: t('settings:maintenanceGroups.backups') };
+  const privacy = { id: 'maintenance-privacy', label: t('settings:maintenanceGroups.privacy') };
+  const entries = [updates, runtime, ...(data.storage ? [backups] : []), privacy,
+    ...(data.uninstall ? [{ id: 'uninstallPeach', label: t('settings:uninstall.title') }] : [])];
   return (
-    <div {...groupRoot(panel)}>
-      {data.storage ? <StorageSettings initial={data.storage} receipt={receipt} /> : null}
-      {data.storage ? <LedgerBackupSettings receipt={receipt} /> : null}
-      {data.storage ? <RetentionSettings receipt={receipt} /> : null}
-      {data.remote_reporting || data.library_sharing ? <Section id="librarySharing" guide="reporting" title={t('settings:dataSharing.title')}>
-        {data.remote_reporting ? <RemoteReportingSettings initial={data.remote_reporting} receipt={receipt} /> : null}
-        {data.library_sharing ? <div className="border-t border-separator-border">
-          <LibrarySharingSettings initial={data.library_sharing} receipt={receipt} />
-        </div> : null}
-      </Section> : null}
-      <SeedSharingSettings receipt={receipt} />
-      <Facts facts={data.facts} receipt={receipt} />
-      <TutorialSettings receipt={receipt} reopenTutorial={reopenTutorial} />
+    <SectionToc inline label={t('settings:configurationPage.contents')} entries={entries}>
+      <MaintenanceGroup entry={updates}>
+        {data.updates ? <ReleaseUpdates initial={data.updates} initialJob={data.update_job} /> : null}
+        {data.automatic_updates?.available ? <AutomaticUpdates initial={data.automatic_updates} receipt={receipt} /> : null}
+        <UpgradeRepairs lastCapacityCheckPassed={data.storage?.budget?.last_check?.paused === false} />
+      </MaintenanceGroup>
+      <MaintenanceGroup entry={runtime}>
+        {(data.startup_supported ?? data.startup?.available) ? <StartupSettingsSection active={active} initial={data.startup} receipt={receipt} /> : null}
+        {data.storage ? <BackgroundWorkSettings receipt={receipt} /> : null}
+        {data.storage ? <StorageSettings initial={data.storage} receipt={receipt} active={active} /> : null}
+        <Facts facts={data.facts} receipt={receipt} />
+        <TutorialSettings receipt={receipt} reopenTutorial={reopenTutorial} />
+      </MaintenanceGroup>
+      {data.storage ? <MaintenanceGroup entry={backups}>
+        <LedgerBackupSettings receipt={receipt} />
+        <RetentionSettings receipt={receipt} />
+      </MaintenanceGroup> : null}
+      <MaintenanceGroup entry={privacy}>
+        {data.remote_reporting ? <Section guide="diagnostics-reporting" title={t('settings:dataSharing.diagnosticsTitle')}>
+          <RemoteReportingSettings initial={data.remote_reporting} receipt={receipt} />
+        </Section> : null}
+        <Section id="librarySharing" guide="reporting" title={t('settings:dataSharing.communityTitle')}>
+          <CommunitySharingSettings active={active} receipt={receipt} />
+        </Section>
+      </MaintenanceGroup>
       {data.uninstall ? <UninstallSettings uninstall={data.uninstall} receipt={receipt} /> : null}
-    </div>
+    </SectionToc>
   );
 }
 
@@ -73,29 +99,25 @@ export function AutomaticUpdates({ initial, receipt }: { initial: AutomaticUpdat
       { mode, interval_hours: hours }, 'POST', signal), () => receipt(t('settings:shared.settingsSaved')));
   };
 
-  const help = !initial.available
-    ? t('settings:automaticUpdates.needsTray')
-    : initial.download_available
-      ? t('settings:automaticUpdates.confirmInstall')
-      : undefined;
+  const checkHelp = t(initial.available ? 'settings:autoUpdate.autoCheckHelp' : 'settings:automaticUpdates.needsTray');
   return (
     <Section id="automaticUpdates" guide="automatic-updates" title={t('settings:autoUpdate.title')} onSubmit={submit}>
       <Rows>
-        <SettingsRow label={t('settings:autoUpdate.autoCheck')}>
+        <SettingsRow label={t('settings:autoUpdate.autoCheck')} description={checkHelp}>
           <Switch aria-label={t('settings:autoUpdate.autoCheck')} isSelected={mode !== 'off'} isDisabled={!initial.available}
             onChange={(on) => setMode(on ? 'check' : 'off')} />
         </SettingsRow>
-        <SettingsRow label={t('settings:autoUpdate.autoDownload')} description={t('settings:autoUpdate.autoDownloadHelp')}>
-          <Switch aria-label={t('settings:autoUpdate.autoDownload')} isSelected={mode === 'download'}
-            isDisabled={!initial.available || !initial.download_available || mode === 'off'}
-            onChange={(on) => setMode(on ? 'download' : 'check')} />
-        </SettingsRow>
-        <SettingsRow label={t('settings:autoUpdate.frequency')} description={help}>
+        <SettingsRow label={t('settings:autoUpdate.frequency')}>
           <Select aria-label={t('settings:autoUpdate.frequency')} selectedKey={String(hours)} isDisabled={!initial.available || mode === 'off'}
             onSelectionChange={(key) => { if (key !== null) setHours(Number(key)); }}>
             {INTERVALS.map(([key, name]) => <SelectItem key={key} id={key}>{name}</SelectItem>)}
           </Select>
         </SettingsRow>
+        {initial.download_available ? <SettingsRow label={t('settings:autoUpdate.autoDownload')} description={t('settings:autoUpdate.autoDownloadHelp')}>
+          <Switch aria-label={t('settings:autoUpdate.autoDownload')} isSelected={mode === 'download'}
+            isDisabled={!initial.available || !initial.download_available || mode === 'off'}
+            onChange={(on) => setMode(on ? 'download' : 'check')} />
+        </SettingsRow> : null}
       </Rows>
       {action.error ? <Stack divided><ErrorText>{action.error}</ErrorText></Stack> : null}
       <Footer>
@@ -141,33 +163,35 @@ function Facts({ facts: loaded, receipt }: { facts: ConfigurationFact[]; receipt
 export function UninstallSettings(
   { uninstall, receipt }: { uninstall: UninstallState; receipt(message: string): void },
 ) {
-  const [removeData, setRemoveData] = useState(false);
   const [accepted, setAccepted] = useState('');
+  const uninstallScope = async (deleteData: boolean) => {
+    const result = await apiSend<{ message: string }>('/api/configuration/uninstall', {
+      delete_data: deleteData, confirmation: 'uninstall-peach',
+    });
+    setAccepted(serverText(result) || result.message);
+  };
   const remove = () => void confirmModal({
-    title: t('settings:uninstall.title'),
-    holdToConfirm: true,
-    danger: true,
-    body: removeData
-      ? t('settings:uninstall.confirmFull')
-      : t('settings:uninstall.confirmAppOnly'),
-    confirmLabel: t('settings:uninstall.title'),
-    onConfirm: async () => {
-      const result = await apiSend<{ message: string }>('/api/configuration/uninstall', { delete_data: removeData, confirmation: 'uninstall-peach' }); // 服务端校验的确认值，用户不输入
-      setAccepted(serverText(result) || result.message);
-    },
+    title: t('settings:uninstall.title'), confirmLabel: t('settings:uninstall.title'),
+    danger: true, holdToConfirm: true,
+    body: t(uninstall.full_available ? 'settings:uninstall.help' : 'settings:uninstall.confirmAppOnly'),
+    choices: uninstall.full_available ? [
+      { key: 'app', label: t('settings:uninstall.appOnly'), description: t('settings:uninstall.confirmAppOnly'),
+        holdToConfirm: true, onConfirm: () => uninstallScope(false) },
+      { key: 'full', label: t('settings:uninstall.full'), description: t('settings:uninstall.confirmFull'),
+        danger: true, holdToConfirm: true, onConfirm: () => uninstallScope(true) },
+    ] : undefined,
+    onConfirm: () => uninstallScope(false),
   });
   // 底栏左边一句说这颗按钮此刻意味着什么：拦住卸载的理由（源码安装、更新还在跑）和按下去
   // 之后的回执都在答「这颗现在能不能按」，摆在正文末尾就得先读完整段说明才找得到。
   const status = accepted || codedText(uninstall, 'message');
+  if (!uninstall.available) return <Section id="uninstallPeach" guide="uninstall" title={t('settings:uninstall.title')}>
+    <Stack><Help>{status}</Help></Stack>
+  </Section>;
   const paths = [...new Set([uninstall.data_root, ...uninstall.directories])];
   return (
     <Section id="uninstallPeach" guide="uninstall" title={t('settings:uninstall.title')}>
-      {uninstall.available ? <Stack><Help>{t('settings:uninstall.help')}</Help></Stack> : null}
-      <Rows>
-        <SettingsRow label={t('settings:uninstall.full')} description={t('settings:uninstall.fullHelp')}>
-          <Switch aria-label={t('settings:uninstall.full')} isSelected={removeData} isDisabled={!uninstall.full_available || Boolean(accepted)} onChange={setRemoveData} />
-        </SettingsRow>
-      </Rows>
+      <Stack><Help>{t('settings:uninstall.help')}</Help></Stack>
       <Stack divided>
         <Disclosure summary={t('settings:shared.dataDirectory')}>
           {paths.map((path) => (
@@ -176,7 +200,7 @@ export function UninstallSettings(
         </Disclosure>
       </Stack>
       <Footer status={status ? <p role={accepted ? 'status' : undefined}>{status}</p> : null}>
-        <Button variant="danger" disabled={!uninstall.available || Boolean(accepted)} onClick={remove}>{t('settings:uninstall.title')}</Button>
+        <Button variant="secondary" disabled={Boolean(accepted)} onClick={remove}>{t('settings:uninstall.title')}</Button>
       </Footer>
     </Section>
   );

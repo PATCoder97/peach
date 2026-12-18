@@ -53,16 +53,12 @@ export interface TunnelState {
 export interface AccessSettingsProps {
   initial: AccessState;
   receipt(message: string): void;
-  /** 需要登录时紧跟在密码分区下面的设备列表；改密码后拿到新 `revision` 重新画。 */
-  devices?(state: AccessState): import('react').ReactNode;
-  /** 不论访问方式都跟在后面的分区（访问口令）；确认文案随当前访问方式变。 */
-  after?(state: AccessState): import('react').ReactNode;
-  /** 保存成功后报新的访问状态：远程访问卡按它判断能不能开。 */
+  /** 保存后更新设备、访问口令和远程访问分区。 */
   onSaved?(state: AccessState): void;
 }
 
 export interface StartupState {
-  available: boolean; enabled: boolean; silent: boolean; message: string; desktop: boolean; desktop_message: string;
+  available: boolean; enabled: boolean; silent: boolean; message: string; desktop: boolean; desktop_message: string; desktop_message_code?: string;
 }
 
 export interface UninstallState {
@@ -117,7 +113,7 @@ export interface StoragePolicy {
   external_cache_max_gib: number;
 }
 
-export interface PeachProxyState { mode: string; proxy_saved: boolean; needs_selection: boolean }
+export interface PeachProxyState { mode: string; website_mode?: string; proxy_saved: boolean; needs_selection: boolean }
 
 /** 一个能换镜像域名的外部入口站点。`host` 为空串就是没换过，走 `default_host`。 */
 export interface EntryLinkSite {
@@ -167,7 +163,7 @@ export interface AutomaticUpdateState {
 }
 
 /** 媒体库中可用的直连渠道与 CloudDrive2 路径渠道。 */
-export type DownloadProviderKey = '115' | 'pikpak' | `clouddrive:${string}:${string}`;
+export type DownloadProviderKey = '115' | 'pikpak' | 'qbittorrent' | 'transmission' | 'aria2' | `clouddrive:${string}:${string}`;
 
 export interface DownloadConfig {
   clouddrive_address: string;
@@ -175,6 +171,11 @@ export interface DownloadConfig {
   /** PikPak 根目录对应的数据库路径前缀，空串表示还没选。 */
   pikpak_root: string;
   wait_hours: number;
+  edition_preferences?: string[];
+  /** 本地 qBittorrent：地址、下载器保存目录、对应媒体库根目录。 */
+  qbittorrent_address?: string;
+  qbittorrent_save_path?: string;
+  qbittorrent_media_root?: string;
 }
 
 export type PikPakBrowserState = 'idle' | 'waiting' | 'done' | 'cancelled' | 'timeout' | 'failed';
@@ -197,6 +198,14 @@ export interface DownloadSettingsState {
   pikpak_browser: { available: boolean; state: PikPakBrowserState; message: string;
                     message_code?: string; message_params?: Record<string, unknown> };
   pikpak_roots: string[];
+  /** 可作为本地下载目标的媒体根；`root` 是账本路径，`label` 是媒体库名。 */
+  local_roots: { root: string; label: string }[];
+  /** 本地 qBittorrent 设置；密码只报存没存过。 */
+  local_client_detection?: boolean;
+  local_clients?: Partial<Record<'transmission' | 'aria2', DownloadSettingsState['qbittorrent']>>;
+  qbittorrent: {
+    address: string; save_path: string; media_root: string; username: string; password_set: boolean;
+  };
   providers: { key: DownloadProviderKey; label: string }[];
   max_wait_hours: number;
 }
@@ -204,6 +213,21 @@ export interface DownloadSettingsState {
 /** 「保存配置」的响应：设置块加一份按已保存配置做的检查报告，没有令牌时为 null。 */
 export interface DownloadSaveResult extends DownloadSettingsState {
   report?: DownloadCheckReport | null;
+  qbittorrent_report?: QbittorrentCheckReport | null;
+}
+
+/** 本地 qBittorrent 的只读检查结果。 */
+export interface QbittorrentCheckReport {
+  ok: boolean;
+  address: string;
+  version: string;
+  webapi_version: string;
+  /** 页面填写的保存目录；留空时可能带出 qB 的默认保存目录。 */
+  save_path: string;
+  /** 与保存目录对应的媒体库账本路径。 */
+  media_root: string;
+  problems: string[];
+  problem_codes?: CodedLine[];
 }
 
 /** 检查的结果：每一项各自报，一项失败不挡住其余几项。 */
@@ -220,6 +244,7 @@ export interface DownloadCheckReport {
   quota: { total: number; used: number; left: number } | null;
   /** 115 目标目录留空时按推送发现推的目录；`exists` 为假时 CloudDrive2 里还没有它。 */
   suggested_target: { path: string; exists: boolean } | null;
+  target_choices?: string[];
   /** 未选择 PikPak 对应目录时，按推送发现的配置建议数据库路径前缀；无法确定时为空串。 */
   suggested_pikpak_root: string;
   problems: string[];
@@ -253,6 +278,8 @@ export interface DownloadTask {
   artwork?: (CoverItem & { performer_entities?: (FaceRef & { name: string })[]; performer_total?: number }) | null;
   state: string;
   state_label: string;
+  /** 本地下载器任务用 `download.state.local.<state>`，其余照 `download.state.<state>`。 */
+  state_label_code?: string;
   failure: string | null;
   failure_label: string | null;
   failure_detail: string | null;
@@ -380,6 +407,7 @@ export interface ConfigurationData {
   remote_reporting?: import('./settings/remote-reporting-settings').RemoteReportingState;
   library_sharing?: import('./settings/library-sharing-settings').LibrarySharingState;
   ledger_read_only?: boolean;
+  startup_supported?: boolean;
   startup?: StartupState;
   uninstall?: UninstallState;
   storage?: StorageState;
@@ -434,11 +462,9 @@ export interface ConfigurationPanel {
   active: boolean;
 }
 
-/** Peach 配置的分组：媒体库与入库、来源与订阅、下载渠道、网络与访问、应用与维护。
- *  `panel` 只在配置页里给，单独挂一组时没有。 */
+/** Peach 配置的分组共享配置快照和操作回执。 */
 export interface ConfigurationGroupProps extends Pick<ConfigurationProps, 'receipt'> {
   data: ConfigurationData;
-  panel?: ConfigurationPanel;
   issues?: import('react').ReactNode;
 }
 
@@ -567,7 +593,7 @@ export interface CoverCropProps {
   /** 封面原图的地址（`/cover?code=`）。框量的是这张图的像素。 */
   coverUrl: string;
   /** 当前生效的取景框，没有就是 null。形状同接口的 `poster_box`。 */
-  box: { x0: number; y0: number; x1: number; y1: number; px: number[] } | null;
+  box: { x0: number; y0: number; x1: number; y1: number; px: number[]; method?: string } | null;
   /** 存好之后让宿主重画封面，`box` 是写端点回的新框（形状同 `box`）：作品详情重取这一条，
    *  背后网格里同一番号的卡就地换上它。 */
   onSaved(box: CoverCropProps['box']): void;

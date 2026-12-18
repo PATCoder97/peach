@@ -7,9 +7,11 @@ import { followCheck, SORT_MARK } from './board-skeleton';
 import { islandButton, islandGlyph, islandSearchInput, islandSelect } from './island-skeleton';
 import type { CleanupToolKey } from './cleanup-tools';
 import { cardClass } from './react/components/card';
+import { statSkeletonHtml } from './react/components/stat-card';
 import { FIELDSET_BODY, FIELDSET_FOOT, fieldsetClass } from './react/components/fieldset-layout';
 import { repairCardSkeletonHtml } from './management';
 import { t } from './i18n';
+import { legacyTableKeys, orderTableColumns, tableLayoutSnapshot } from './table-column-order';
 
 export const ORGANIZE_TEXT = t('cleanup:organize.description');
 export const ORGANIZE_SCOPE_HINT = t('cleanup:organize.scopeHint');
@@ -65,54 +67,63 @@ const resourceSync = () => `<section class="flex scroll-mt-20 flex-col gap-4">
     <footer class="${FIELDSET_FOOT.split}">${islandButton({ glyph: 'git-compare', label: t('cleanup:resourceSync.checkFiles'), attrs: WAITING })}</footer></section>
 </section>`;
 
-/** 链接管理那张卡：四格读数（总数与三类链接）和三个主要站点等数据，键名同样画头一次的那一版。 */
-const linkStat = (label: string, note = false) => `<div class="flex min-w-0 flex-col gap-0.5"><span class="text-caption-1-regular leading-5 text-text-secondary">${label}</span><b class="text-title-2-semibold font-bold leading-5 tabular-nums text-text-primary">${text('3em')}</b>${note ? `<small class="text-caption-1-regular leading-5 text-text-secondary">${text('14em')}</small>` : ''}</div>`;
-const links = () => `<section class="flex scroll-mt-20 flex-col gap-4">
-  <section class="${fieldsetClass('stack')}"><div class="${FIELDSET_BODY.stack}">${title(t('cleanup:tools.links'), 'mb-2')}
-    <div class="link-stat-grid mt-4 gap-x-8 gap-y-3">${linkStat(t('cleanup:links.totalLinks'), true)}${[0, 1, 2].map(() => linkStat(text('5em'))).join('')}</div>
-    <div class="mt-4 flex min-w-0 flex-col gap-0.5"><span class="text-caption-1-regular text-text-secondary">${t('cleanup:links.topSites')}</span><div class="flex min-w-0 flex-wrap gap-x-5 gap-y-2">${
-      ['7em', '10em', '8em'].map(width => `<span class="inline-flex min-w-0 items-center gap-1.5 text-body-2-medium">${block(16, 16)}${text(width)}${block(28, 24)}</span>`).join('')}</div></div></div>
-    <footer class="${FIELDSET_FOOT.stack}">${islandButton({ glyph: 'link', label: t('cleanup:links.checkLinks'), attrs: WAITING })}</footer></section>
+export const LINK_OVERVIEW_LAYOUT = 'flex min-w-0 flex-col gap-3 md:flex-row';
+export const LINK_SUMMARY_WIDTH = 'min-w-0 md:w-1/4 md:min-w-46 md:shrink-0';
+const links = () => `<section class="flex min-w-0 scroll-mt-20 flex-col gap-4">
+  <header class="flex flex-wrap items-center justify-between gap-3">
+    <h2 data-link-page-heading="">${t('cleanup:tools.links')}</h2>
+    ${islandButton({ glyph: 'link', label: t('cleanup:links.checkLinks'), attrs: WAITING })}
+  </header>
+  <div class="${LINK_OVERVIEW_LAYOUT}">
+    <div class="${LINK_SUMMARY_WIDTH}">${statSkeletonHtml(t('cleanup:links.totalLinks'), text)}</div>
+    <div class="${cardClass({ className: 'flex min-w-0 flex-1 flex-col justify-center gap-3' })}">
+      <div>${t('cleanup:links.types')}</div>${text('60%')}
+      <div>${t('cleanup:links.topSites')}</div>${text('66%')}
+    </div>
+  </div>
 </section>`;
 
 /** `DataTable` 的等待态：填充卡里工具行、说明、表头与几行占位、分页行，列宽取列定义的缺省宽度。
- *  可调列宽的表是 `table-layout: fixed`：首列不写宽度，吃掉余下的宽度；整表最窄是各列缺省宽度之和，
+ *  可调列宽的表是 `table-layout: fixed`：名称列吃掉余下的宽度；整表最窄是各列缺省宽度之和，
  *  窄屏上同真表一样横向滚动。末尾那一格行空白压到 0；分页键要等总数才知道几页，不画。 */
-interface TableColumn { label: string; width: number; cell: string }
-function dataTable({ title: name, description, search = '', columns, rows }:
-  { title: string; description: string; search?: string; columns: TableColumn[]; rows: number }): string {
-  const least = columns.reduce((sum, { width }) => sum + width, 48);
-  const head = `<th style="width:48px"><span class="flex items-center gap-0.5">${followCheck()}</span></th>${columns.map(({ label, width }, index) =>
-    `<th${index ? ` style="width:${width}px"` : ''}><span class="flex items-center gap-0.5">${label}<span data-sort-indicator>${SORT_MARK}</span></span></th>`).join('')}<th data-table-space style="width:0"></th>`;
+interface TableColumn { id: string; label: string; width: number; cell: string }
+function dataTable({ title: name, id, label, description, search = '', columns: defaults, rows }:
+  { title: string; id: string; label: string; description: string; search?: string; columns: TableColumn[]; rows: number }): string {
+  const { order, visibility = {}, widths = {} } = tableLayoutSnapshot(id, legacyTableKeys(`data:${label}`));
+  const identity = defaults[0]!.id;
+  const columns = orderTableColumns(defaults, order).filter(column => column.id === identity || visibility[column.id] !== false);
+  const least = columns.reduce((sum, { id, width }) => sum + (widths[id] ?? width), 48);
+  const head = `<th style="width:48px"><span class="flex items-center gap-0.5">${followCheck()}</span></th>${columns.map(({ id, label, width }) =>
+    `<th${id !== identity || (widths[id] && widths[id] !== width) ? ` style="width:${widths[id] ?? width}px"` : ''}><span class="flex items-center gap-0.5">${label}<span data-sort-indicator>${SORT_MARK}</span></span></th>`).join('')}<th data-table-space style="width:0"></th>`;
   const row = `<tr><td>${followCheck()}</td>${columns.map(({ cell }) => `<td>${cell}</td>`).join('')}<td data-table-space></td></tr>`;
   const searchBox = search ? `<div data-index-search class="ml-auto min-w-0 max-w-80 flex-1">${islandSearchInput('', '', search)}</div>` : '';
-  return `<div data-data-table-panel class="${cardClass({ padding: 'none', className: 'flex flex-col gap-4 px-6 py-5 max-sm:px-4' })}">
+  return `<div data-table-surface data-data-table-panel class="${cardClass({ padding: 'none', className: 'flex flex-col gap-4 px-6 py-5 max-sm:px-4' })}">
     <div data-responsive-toolbar><div data-toolbar-heading>${title(name, '')}<span class="text-body-2-regular tabular-nums text-text-secondary">${text('4em')}</span></div>
-      <div data-toolbar-actions>${searchBox}<div class="flex flex-none gap-2">${islandButton({ variant: 'secondary', label: t('shell:tableColumns.columns') })}${islandButton({ variant: 'secondary', label: t('shell:tableColumns.resetWidths') })}</div>
+      <div data-toolbar-actions>${searchBox}<div class="flex flex-none gap-2">${islandButton({ variant: 'secondary', label: t('shell:tableColumns.columns') })}${islandButton({ variant: 'secondary', label: t('shell:tableColumns.layout') })}</div>
         <span class="flex flex-none items-center gap-2">${islandSelect(t('shell:tableSort.defaultOrder'), { prefix: t('shell:shared.sort') })}${islandButton({ variant: 'secondary', glyph: 'arrow-up', attrs: WAITING })}</span></div></div>
     <p class="text-body-2-regular text-text-secondary">${description}</p>
-    <div data-board-data-table data-resizable-table data-follow-table><div class="relative min-w-0"><div class="w-full overflow-x-auto"><table class="bui-table bui-table-sm" style="min-width:${least}px"><thead><tr>${head}</tr></thead><tbody>${row.repeat(rows)}</tbody></table></div></div></div>
+    <div data-board-data-table data-resizable-table data-follow-table><div class="relative min-w-0"><div class="w-full overflow-x-auto"><table class="bui-table" style="min-width:${least}px"><thead><tr>${head}</tr></thead><tbody>${row.repeat(rows)}</tbody></table></div></div></div>
     <div data-table-pagination class="flex flex-wrap items-center justify-between gap-3"><span class="mr-auto text-body-2-regular tabular-nums text-text-secondary">${text('8em')}</span><div data-toolbar-actions>${islandSelect(t('shell:tablePagination.perPage', { count: 20, unit: t('shell:tablePagination.pageUnit') }), { size: 'sm' })}</div></div>
   </div>`;
 }
 
 const twoLines = (first: string, second: string) => `<span class="flex min-w-0 flex-1 flex-col gap-0.5"><span class="text-body-regular">${text(first)}</span><small class="text-caption-1-regular">${text(second)}</small></span>`;
 const orphanRecords = () => `<section class="flex scroll-mt-20 flex-col gap-4">${dataTable({
-  title: t('cleanup:tools.orphanRecords'), description: ORPHAN_RECORDS_TEXT, rows: 4,
+  title: t('cleanup:tools.orphanRecords'), id: 'orphan-records', label: t('cleanup:orphans.tableLabel'), description: ORPHAN_RECORDS_TEXT, rows: 4,
   columns: [
-    { label: t('cleanup:shared.video'), width: 480, cell: `<span class="flex min-w-0 items-center gap-3"><span class="skeleton flex-none rounded-lg max-cleanup-tight:hidden" style="width:96px;height:60px"></span>${twoLines('70%', '40%')}</span>` },
-    { label: t('cleanup:orphans.columnActivity'), width: 176, cell: text('6em') },
-    { label: t('cleanup:shared.actions'), width: 128, cell: islandButton({ variant: 'secondary', size: 'small', label: t('cleanup:orphans.deleteRecord'), attrs: WAITING }) },
+    { id: 'item', label: t('cleanup:shared.video'), width: 480, cell: `<span class="flex min-w-0 items-center gap-3"><span class="skeleton flex-none rounded-lg max-cleanup-tight:hidden" style="width:96px;height:60px"></span>${twoLines('70%', '40%')}</span>` },
+    { id: 'records', label: t('cleanup:orphans.columnActivity'), width: 176, cell: text('6em') },
+    { id: 'target', label: t('cleanup:shared.actions'), width: 128, cell: islandButton({ variant: 'secondary', size: 'small', label: t('cleanup:orphans.deleteRecord'), attrs: WAITING }) },
   ],
 })}</section>`;
 
 const batchDelete = () => `<section class="flex min-w-0 scroll-mt-20 flex-col gap-3">${dataTable({
-  title: t('cleanup:tools.bulkDelete'), description: BATCH_DELETE_TEXT, search: t('cleanup:performerDelete.search'), rows: 12,
+  title: t('cleanup:tools.bulkDelete'), id: 'performer-delete', label: t('cleanup:performerDelete.tableLabel'), description: BATCH_DELETE_TEXT, search: t('cleanup:performerDelete.search'), rows: 12,
   columns: [
-    { label: t('cleanup:shared.actress'), width: 280, cell: `<span class="flex min-w-0 items-center gap-3">${block(32, 32, true)}${text('5em')}</span>` },
-    { label: t('cleanup:shared.videos'), width: 104, cell: text('3em') },
-    { label: t('cleanup:shared.files'), width: 104, cell: text('3em') },
-    { label: t('cleanup:performerDelete.columnSize'), width: 136, cell: text('4em') },
+    { id: 'name', label: t('cleanup:shared.actress'), width: 280, cell: `<span class="flex min-w-0 items-center gap-3">${block(32, 32, true)}${text('5em')}</span>` },
+    { id: 'works', label: t('cleanup:shared.videos'), width: 104, cell: text('3em') },
+    { id: 'files', label: t('cleanup:shared.files'), width: 104, cell: text('3em') },
+    { id: 'bytes', label: t('cleanup:performerDelete.columnSize'), width: 136, cell: text('4em') },
   ],
 })}</section>`;
 

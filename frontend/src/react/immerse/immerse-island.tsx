@@ -19,10 +19,12 @@
  * 的全局规则，样式全在 `immerse.css`，不用工具类。 */
 import { useLayoutEffect, useRef, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
+import { UNSAFE_PortalProvider } from 'react-aria';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { avatarInner, representativeOf } from '@peach/card-art';
 import { fmtDur, realDuration } from '@peach/legacy/core';
+import { CastPopover } from '../components/cast-popover';
 
 import { apiSend } from '../../api';
 import {
@@ -32,13 +34,13 @@ import {
 } from '../../player';
 import { replaceCatalogItem } from '../catalog-grid/catalog-grid';
 import {
-  FEEDBACK_URL, feedbackReceipt, fetchItem, ItemGone, itemKey, type DetailItem,
+  FEEDBACK_URL, feedbackReceipt, fetchItem, identityGroups, ItemGone, itemKey, type DetailItem,
 } from '../item-detail/item-detail';
 import { queryClient } from '../query';
 import {
   AXIS_LOCK_PX, DISLIKE_ADVANCE_MS, DOUBLE_TAP_MS, READY_TIMEOUT_MS, SLIDE_MS, SWIPE_PX, SYNTHETIC_CLICK_MS,
   TAP_SLOP_PX, WHEEL_GAP_MS, HOLD_MS, ensureDetail, extendList, fetchImmerseList, fitMode, immerseListKey, immerseQuery,
-  isWide, ownerOf, scrubRatio, swipeDelta, swipeSpan, tapSide, type ImmerseItem,
+  isWide, ownerOf, playable, scrubRatio, swipeDelta, swipeSpan, tapSide, type ImmerseItem,
 } from './immerse';
 import type { ImmerseApi, ImmerseHost } from './immerse-api';
 import { t } from '../../i18n';
@@ -152,7 +154,6 @@ function setLoading(label: string | null, item: ImmerseItem | null = null): void
   view = { ...view, loading: loadingText() };
   paint();
   ticker = window.setInterval(() => {
-    loadingItem = list[index] ?? null;
     view = { ...view, loading: loadingText() };
     paint();
   }, 500);
@@ -184,6 +185,7 @@ function loadSlide(slide: Slide, item: ImmerseItem): Promise<void> {
   return new Promise((resolve) => {
     slide.release = mountPlayer(slide.video, {
       kind: 'immerse', item, session: slide.session, onLoaded: resolve,
+      resumeRestartPercent: immerseHost().resumeRestartPercent?.(),
       onEnded: () => { if (view.open) void step(1) },
       /* 字幕菜单跟着这一格的播放器走：轨道、加载文件、在线搜索与外观和舞台同一套。CC 键是这一格私有的
          空按钮，动作列的字幕键只管打开当前格的菜单，切片时不串到正在预载的那一格上。 */
@@ -317,19 +319,19 @@ function showSeekPreview(ratio: number): void {
   seekPreview.show(ratio, total);
 }
 
-async function show(direction = 0): Promise<void> {
-  const item = list[index];
+async function show(position: number, direction = 0): Promise<void> {
+  const item = list[position];
   if (!item || switching) return;
   const mine = generation;
-  /* 当前这一条交给壳写进地址栏：竖划十条之后刷新页面，落回来的该是同一条片子，而不是重新抽一批。 */
-  immerseHost().route(item.id);
   switching = true;
   setLoading(direction ? t('catalog:immerse.switching') : t('catalog:immerse.loading'), item);
   let incoming: Slide | null = null;
   try {
-    // 这一条刚被删掉（详情回 `{error}`）照样放：作者与动作键只是没有可画的。
-    await ensureDetail(item.id).catch((error: unknown) => { if (!(error instanceof ItemGone)) throw error });
-    if (mine !== generation) return;
+    void ensureDetail(item.id).catch((error: unknown) => {
+      if (!(error instanceof ItemGone) && mine === generation && (view.shown?.item === item || loadingItem === item)) {
+        immerseHost().failure(t('catalog:immerse.detailFailed'), error);
+      }
+    });
     const old = current, sliding = !!(direction && old);
     if (!sliding) disposeSlide(old);
     const next = createSlide(sliding ? (direction > 0 ? 100 : -100) : 0);
@@ -353,13 +355,19 @@ async function show(direction = 0): Promise<void> {
     current = next;
     incoming = null;
     next.video.play()?.catch(() => {});
+    index = position;
+    immerseHost().route(item.id);
     view = { ...view, idle: false, shown: { item, index, length: list.length } };
     wireProgress(next.video, item);
     void apiSend('/api/play', { id: item.id }).catch(() => {});
     setLoading(null);
-  } catch {
+  } catch (error) {
     disposeSlide(incoming);
-    if (mine === generation) setLoading(null);
+    if (mine === generation) {
+      setLoading(null);
+      if (!current) close();
+      immerseHost().failure(t('catalog:immerse.videoFailed'), error);
+    }
   } finally {
     if (mine === generation) switching = false;
   }
@@ -381,21 +389,20 @@ function extendQueue(mine: number): Promise<void> {
 async function step(direction: number): Promise<void> {
   if (switching || !view.open) return;
   const mine = generation;
-  index += direction;
-  setLoading(t('catalog:immerse.switching'), list[index] ?? null);
+  const position = index + direction;
+  setLoading(t('catalog:immerse.switching'), list[position] ?? null);
   // 队列尾部在后台续取，只有目标条目尚未在队列里时才等待。
-  if (index >= list.length - 3) {
+  if (position >= list.length - 3) {
     const pending = extendQueue(mine);
-    if (!list[index]) {
+    if (!list[position]) {
       switching = true;
       await pending;
       if (mine !== generation) return;
       switching = false;
     }
   }
-  if (index >= list.length) index = 0;
-  if (index < 0) index = list.length - 1;
-  await show(direction);
+  const target = position >= list.length ? 0 : position < 0 ? list.length - 1 : position;
+  await show(target, direction);
 }
 
 async function open(startId: number | null): Promise<void> {
@@ -415,7 +422,9 @@ async function open(startId: number | null): Promise<void> {
         if (error instanceof ItemGone) return null;
         throw error;
       });
-      if (selected?.id) next = [selected as ImmerseItem, ...next.filter((item) => item.id !== startId)];
+      if (selected?.id && playable(selected as ImmerseItem, (source) => immerseHost().sourceOffline(source))) {
+        next = [selected as ImmerseItem, ...next];
+      }
     }
     if (mine !== generation) return;
     list = next;
@@ -424,12 +433,12 @@ async function open(startId: number | null): Promise<void> {
       immerseHost().warn(t('catalog:immerse.nothingPlayable'));
       return;
     }
-    index = Math.max(0, list.findIndex((item) => item.id === startId));
-    await show();
-  } catch {
+    await show(Math.max(0, list.findIndex((item) => item.id === startId)));
+  } catch (error) {
     if (mine !== generation) return;
     setLoading(null);
     close();
+    immerseHost().failure(t('catalog:immerse.videoFailed'), error);
   }
 }
 
@@ -570,6 +579,7 @@ function onTouchCancel(): void {
 }
 
 function onWheel(event: WheelEvent): void {
+  if ((event.target as Element).closest('[data-immerse-overlays]')) return;
   const now = Date.now();
   if (now - lastWheel < WHEEL_GAP_MS) return;
   lastWheel = now;
@@ -699,7 +709,7 @@ const ACTIONS: { kind: FeedbackKind; glyph: string; label: string }[] = [
   { kind: 'o', glyph: 'heart', label: t('catalog:immerse.logClimax') },
 ];
 
-/** 当前出画那一条的详情：出画前已经取过（`ensureDetail`），这里只读缓存、跟着写回重画。 */
+/** 当前出画那一条的详情：复用播放开始时发出的请求和详情缓存。 */
 function useDetail(id: number | null) {
   return useQuery({
     queryKey: itemKey(id ?? 0),
@@ -719,7 +729,7 @@ function ImmerseAction({ kind, glyph, label, id }: { kind: FeedbackKind; glyph: 
   const full = useDetail(id);
   const mutation = useMutation({
     mutationFn: async (target: number) => {
-      const before = queryClient.getQueryData<DetailItem>(itemKey(target))?.feedback || null;
+      const before = (await ensureDetail(target)).feedback || null;
       return { result: await sendFeedback(target, kind), before };
     },
     onSuccess: ({ result, before }, target) => {
@@ -760,6 +770,7 @@ function Caption({ shown }: { shown: Shown | null }) {
   const item = shown?.item ?? null;
   const full = useDetail(item?.id ?? null);
   const owner = full ? ownerOf(full) : null;
+  const cast = full ? identityGroups(full).cast : [];
   const helpers = immerseHost();
   /* 点作者或头像：先关掉，再进第一位出镜者（没有就是创作者）的资料页。 */
   const openOwner = (event: MouseEvent) => {
@@ -783,8 +794,12 @@ function Caption({ shown }: { shown: Shown | null }) {
       <div data-immerse-author="">
         <button type="button" data-immerse-avatar="" aria-label={t('catalog:immerse.openOwner')} onClick={openOwner}
           dangerouslySetInnerHTML={{ __html: avatar }} />
-        <a href="#" onClick={openOwner}>{owner?.who ?? ''}</a>
-        <span>{shown && item ? `· ${fmtDur(item.duration)} · ${orientLabel(item.ctx_orient)} · ${shown.index + 1}/${shown.length}` : ''}</span>
+        {owner ? <button type="button" data-immerse-owner="" data-inline-action="" onClick={openOwner}>
+          <span>{owner.who}</span>
+        </button> : null}
+        {cast.length > 1 ? <span className="peach-react" data-immerse-cast=""><CastPopover people={cast} subscribe={full?.is_jav}
+          onOpenPerson={person => { close(); helpers.openEntity('performer', person.name) }} /></span> : null}
+        <span data-immerse-meta="">{shown && item ? `· ${fmtDur(item.duration)} · ${orientLabel(item.ctx_orient)} · ${shown.index + 1}/${shown.length}` : ''}</span>
       </div>
       <button type="button" data-immerse-title="" onClick={openTitle}>{item ? helpers.displayName(item).trim() || t('catalog:immerse.untitled') : ''}</button>
     </div>
@@ -803,6 +818,7 @@ function ImmerseView({ view: at }: { view: View }) {
   const progress = useRef<HTMLElement>(null);
   const holdHint = useRef<HTMLSpanElement>(null);
   const subtitleMenu = useRef<HTMLDivElement>(null);
+  const overlays = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = frame.current!;
     dom = { root: el, track: track.current!, bar: bar.current!, progress: progress.current!, hold: holdHint.current! };
@@ -871,8 +887,11 @@ function ImmerseView({ view: at }: { view: View }) {
           onPointerUp={scrubEnd} onPointerCancel={scrubCancel} onPointerLeave={scrubLeave}>
           <i ref={progress} />
         </div>
-        <Caption shown={at.shown} />
+        <UNSAFE_PortalProvider getContainer={() => overlays.current}>
+          <Caption key={id} shown={at.shown} />
+        </UNSAFE_PortalProvider>
       </div>
+      <div ref={overlays} className="peach-react" data-immerse-overlays="" />
     </div>
   );
 }
@@ -889,8 +908,9 @@ const api: ImmerseApi = {
 function onKeyDown(event: KeyboardEvent): void {
   if (!view.open) return;
   // 输入态不抢键：搜索框、标签弹窗和任何可编辑区域里的按键归它们自己处理。
-  const target = event.target as HTMLElement | null;
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+  const target = event.target;
+  if (target instanceof HTMLElement && (target.isContentEditable
+    || target.closest('input, textarea, [data-immerse-cast], [data-immerse-overlays]'))) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   // 纵向切片，和竖屏短视频的手势方向保持一致。
   if (event.key === 'ArrowDown') void step(1);

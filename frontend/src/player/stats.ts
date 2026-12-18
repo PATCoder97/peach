@@ -23,12 +23,18 @@ export function bufferedAhead(video: HTMLVideoElement): number {
 
 /* 缓冲前沿：当前播放位置所在那段缓冲的末端。看的是前沿而不是缓冲区总长——播放时浏览器会驱逐
    播过的部分，总长几乎恒定，拿它当下载量会得出「一直是 0」。 */
-function bufferedFrontier(video: HTMLVideoElement): number {
-  const at = video.currentTime || 0;
-  for (let i = 0; i < video.buffered.length; i++) {
-    if (video.buffered.start(i) <= at + .25 && video.buffered.end(i) >= at) return video.buffered.end(i);
+export function bufferedFrontier(video: HTMLVideoElement): number | null {
+  /* 每读一次 `video.buffered` 都是一份新快照，换源或驱逐时段数会在两次读之间变少，按旧下标取会抛
+     IndexSizeError。先取一份快照再遍历；这一轮读不到就答 null，调用方跳过这一轮。 */
+  const ranges = video.buffered, at = video.currentTime || 0;
+  try {
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= at + .25 && ranges.end(i) >= at) return ranges.end(i);
+    }
+    return ranges.length ? ranges.end(ranges.length - 1) : 0;
+  } catch {
+    return null;
   }
-  return video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0;
 }
 
 const BUFFER_METER_WINDOW_MS = 3000;
@@ -56,7 +62,9 @@ export function createBufferMeter(bitrate: number): BufferMeter {
     bytes() { return this.bitrate > 0 ? advanced * this.bitrate / 8 : 0 },
     sample(video) {
       if (!video) return bits;
-      const at = performance.now(), frontier = bufferedFrontier(video), ct = video.currentTime || 0;
+      const frontier = bufferedFrontier(video);
+      if (frontier === null) return bits;
+      const at = performance.now(), ct = video.currentTime || 0;
       if (last) {
         const gap = (at - last.at) / 1000;
         /* seek 会把前沿整段挪走，那不是这一秒下载了几十分钟；判据是播放位置自己跳了。 */
@@ -105,7 +113,34 @@ export function playerStatsPlot(samples: number[], kind: 'speed' | 'activity' | 
 export function playerStatsOverlayHtml(): string {
   return `<button data-player-stats-button="" id="playerStatsBtn" aria-label="${t('catalog:playerMenu.stats')}" title="${t('catalog:playerMenu.stats')}" aria-pressed="false" hidden>${icon('chart')}</button>
        <div data-player-net="" id="playerNet" role="status" aria-live="polite" hidden></div>
-       <div data-player-stats="" id="playerStats" role="status" hidden></div>`;
+       <div data-player-stats="" id="playerStats" role="region" aria-label="${esc(t('catalog:playerMenu.stats'))}" tabindex="0" hidden>
+         <div data-player-stats-values></div>
+         <section data-player-waterfall aria-labelledby="playerWaterfallHeading">
+           <h3 id="playerWaterfallHeading">${esc(t('catalog:playerStats.requestWaterfall'))}</h3>
+           <div data-player-waterfall-rows></div>
+         </section>
+       </div>`;
+}
+
+export function playerRequestWaterfall(entries: PerformanceResourceTiming[]): string {
+  const recent = entries.filter(entry => Number.isFinite(entry.startTime) && Number.isFinite(entry.duration)
+    && entry.startTime >= 0 && entry.duration >= 0 && new URL(entry.name).origin === location.origin)
+    .sort((left, right) => left.startTime - right.startTime).slice(-8);
+  const start = recent[0]?.startTime;
+  if (start === undefined) return `<p>${esc(t('catalog:playerStats.noCompletedRequests'))}</p>`;
+  const span = Math.max(1, ...recent.map(entry => entry.startTime + entry.duration - start));
+  const millis = (ms: number) => Number(ms.toFixed(1));
+  return `<ol>${recent.map(entry => {
+    const pathname = new URL(entry.name).pathname;
+    const name = pathname.split('/').pop() || pathname;
+    const offset = entry.startTime - start;
+    const status = entry.responseStatus > 0 ? ` · HTTP ${entry.responseStatus}` : '';
+    return `<li>
+      <span title="${esc(pathname)}">${esc(name)}${status}</span>
+      <span data-request-track aria-hidden="true"><i style="inset-inline-start:${100 * offset / span}%;width:${100 * entry.duration / span}%"></i></span>
+      <span>${esc(t('catalog:playerStats.requestTiming', { start: millis(offset), duration: millis(entry.duration) }))}</span>
+    </li>`;
+  }).join('')}</ol>`;
 }
 
 export function streamEntries(id: number, session = ''): PerformanceResourceTiming[] {

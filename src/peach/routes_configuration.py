@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from collections import deque
 import hashlib
+import hmac
 import ipaddress
 import os
 import shutil
@@ -37,12 +38,13 @@ from .routes_auth import (FIRST_ACCESS_DENIED_CODE, login_mode, origin_allowed, 
                           set_auth_cookie, sessions as access_sessions)
 from .web_entry import field_errors, runtime_fact_entries
 from .user_messages import UserFacingError, UserOSError, UserTimeoutError, UserValueError, error_detail, message_fields
-from .web_local_access import local_client, managed_configuration
-from . import (interface_text, release_updates, standalone_update, peach_proxy, desktop_startup, desktop_uninstall,
+from .web_local_access import local_client, loopback_client, managed_configuration
+from . import (interface_text, release_updates, standalone_update, peach_proxy, desktop_alerts, desktop_startup, desktop_uninstall,
                docker_update, media_tools, listening)
 
 router = APIRouter()
 _SAVE_LOCK = threading.Lock()
+_BROWSER_LOGIN_LOCK = threading.Lock()
 RELOAD_NAME = onboarding.RELOAD_NAME
 #: 直接由 CLI 管理的服务使用设置文件：配置页不能编辑时给的那句话。
 FILE_MANAGED_NOTICE = "labels.configuration.fileManagedNotice"
@@ -67,13 +69,20 @@ def local_only(request: Request) -> None:
         raise HTTPException(403, message_fields("api.configuration.openOnHost"))
 
 
+def _diagnostics_report(request: Request):
+    from . import diagnostics
+    state = request.app.state
+    report = diagnostics.report(state.settings, state.mount_reachability.summary(),
+                                known_corruption=state.database.corrupted)
+    return {**report, 'runtime_diagnostics': state.runtime_diagnostics.snapshot()}
+
+
 @router.get("/api/diagnostics")
 def system_diagnostics(request: Request, args: dict[str, str] = Depends(require_auth)):
     """本机诊断与 doctor JSON 共用报告；媒体来源只读后台快照。"""
-    from . import diagnostics
     if not local_client(request):
         raise HTTPException(403, message_fields("api.configuration.openDiagnosticsOnHost"))
-    return diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary())
+    return _diagnostics_report(request)
 
 
 @router.get("/api/diagnostics/library")
@@ -85,16 +94,36 @@ def library_diagnostic_rows(request: Request, args: dict[str, str] = Depends(req
     if key not in library_diagnostics.GROUP_CODES:
         raise UserValueError("api.catalog.invalidColumnFilters")
     data = library_diagnostics.library(request.app.state.settings, settings_file.active(),
-                                       {key: args.get("column_filters")})
+                                       {key: args.get("column_filters")}, show_ignored=args.get("view") == "ignored",
+                                       searches={key: args.get("q", "")})
     return data["groups"][key]
+
+
+@router.get("/api/diagnostics/startup")
+def startup_diagnostic_status(request: Request, _args=Depends(require_auth)):
+    from . import startup_diagnostics
+
+    local_only(request)
+    result = startup_diagnostics.snapshot(settings_file.active().directory("state"))
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/diagnostics/library/ignored")
+def library_diagnostic_ignored(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    from . import library_diagnostics
+    local_only(request)
+    same_origin(request)
+    library_diagnostics.change_ignored(settings_file.active(), body.get("group", ""),
+                                       body.get("ids"), body.get("ignore"))
+    return {"ok": True}
 
 
 @router.get("/api/diagnostics/bundle")
 def diagnostic_bundle(request: Request, args: dict[str, str] = Depends(require_auth)):
-    from . import diagnostic_context, diagnostics, support_bundle
+    from . import diagnostic_context, support_bundle
     local_only(request)
     try:
-        report = diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary())
+        report = _diagnostics_report(request)
     except Exception as error:
         from .error_reporting import event
         event("diagnostics-report", error)
@@ -117,7 +146,7 @@ def diagnostic_export_status(request: Request, _args=Depends(require_auth)):
 
 @router.post('/api/diagnostics/exports')
 def diagnostic_export_start(request: Request, body: dict = Body(default_factory=dict), _args=Depends(require_auth)):
-    from . import diagnostic_context, diagnostic_exports, diagnostics
+    from . import diagnostic_context, diagnostic_exports
     local_only(request)
     same_origin(request)
     kind, codes = body.get('kind'), body.get('codes', '')
@@ -127,7 +156,7 @@ def diagnostic_export_start(request: Request, body: dict = Body(default_factory=
                                                  user_agent=request.headers.get('user-agent', ''))
     try:
         return diagnostic_exports.manager(request).start(kind, codes, browser=browser,
-            report=lambda: diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary()))
+            report=lambda: _diagnostics_report(request))
     except ValueError as error:
         raise HTTPException(400, error_detail(error)) from error
 
@@ -158,16 +187,19 @@ def diagnostic_export_download(request: Request, identity: str, _args=Depends(re
 _CLIENT_ERROR_LOCK = threading.Lock()
 
 
-def _client_error_budget(request: Request) -> None:
+def _client_diagnostic_slot(request: Request, *, performance: bool = False) -> bool:
+    """慢加载采样有独立额度，避免挤掉浏览器错误。"""
+    field = 'client_performance_times' if performance else 'client_error_times'
     with _CLIENT_ERROR_LOCK:
-        recent = getattr(request.app.state, 'client_error_times', deque(maxlen=20))
-        request.app.state.client_error_times = recent
+        recent = getattr(request.app.state, field, deque(maxlen=20))
+        setattr(request.app.state, field, recent)
         now = time.monotonic()
         while recent and now - recent[0] >= 60:
             recent.popleft()
-        if len(recent) >= 20:
-            raise HTTPException(429, message_fields('api.configuration.clientErrorRateLimited'))
+        if len(recent) >= recent.maxlen:
+            return False
         recent.append(now)
+    return True
 
 
 def _record_browser_context(request: Request, context: dict) -> bool:
@@ -206,6 +238,17 @@ async def client_error(request: Request):
         raise HTTPException(400, message_fields("api.configuration.clientErrorInvalid")) from None
     if not isinstance(data, dict) or not isinstance(data.get("message"), str):
         raise HTTPException(400, message_fields("api.configuration.clientErrorMissingMessage"))
+    from . import diagnostic_context
+    if data.get('kind') == 'performance':
+        timing = diagnostic_context.performance_timing(data['message'], data.get('timing'))
+        if timing is None:
+            raise HTTPException(400, message_fields("api.configuration.clientErrorInvalid"))
+        if not _client_diagnostic_slot(request, performance=True):
+            return {'recorded': False}
+        recorded = error_reporting.local_event('browser-performance', **timing)
+        if recorded is None:
+            raise HTTPException(503, message_fields("api.configuration.errorLogUnwritable"))
+        return {'recorded': True}
     fields = {key: value[:6000] for key in ("message", "stack", "kind", "page", "source_file", "error_name")
               if isinstance(value := data.get(key), str)}
     fields.update({key: value for key in ('line', 'column')
@@ -216,11 +259,11 @@ async def client_error(request: Request):
         fields['bundle_debug_ids'] = {key: value for key, value in identities.items()
             if shipped(key) and isinstance(value, str) and len(value) == 36}
     fields['user_agent'] = request.headers.get('user-agent', '')[:512]
-    from . import diagnostic_context
     context = {'browser': diagnostic_context.browser(data.get('browser'), user_agent=fields['user_agent'])}
     if data.get('kind') == 'context':
         return {'recorded': _record_browser_context(request, context)}
-    _client_error_budget(request)
+    if not _client_diagnostic_slot(request):
+        raise HTTPException(429, message_fields('api.configuration.clientErrorRateLimited'))
     if isinstance(data.get('playback'), dict):
         context['playback'] = diagnostic_context.playback(data['playback'])
         recorded = error_reporting.local_event('browser', **fields, **context)
@@ -264,7 +307,7 @@ def _read_section(result: dict, key: str, reader) -> None:
                               message=f"configuration section {key} could not be read", section=key, error_id=error_id)
 
 
-def snapshot(config, reachability=None) -> dict[str, Any]:
+def snapshot(config, reachability=None, *, include_startup: bool = True) -> dict[str, Any]:
     """配置页首屏要的一切：当前值、修订号、可写与否，以及这台机器的运行信息。
 
     所有设置页都等这一份。媒体目录的在线状态读 `reachability`（`MountReachability`）的快照，
@@ -284,6 +327,7 @@ def snapshot(config, reachability=None) -> dict[str, Any]:
         "library_count": 0,
         "windows": os.name == "nt",
         "port": config.server.port,
+        "startup_supported": distribution.desktop_host(),
         "port_editable": distribution.standalone(),
         "facts": [],
     }
@@ -306,6 +350,10 @@ def snapshot(config, reachability=None) -> dict[str, Any]:
         ("facts", lambda: runtime_fact_entries(config)),
     )
     for key, reader in readers:
+        if key == "startup" and not (include_startup and result["startup_supported"]):
+            continue
+        if key == "uninstall" and not (result["startup_supported"] and distribution.standalone()):
+            continue
         _read_section(result, key, reader)
     return result
 
@@ -385,12 +433,13 @@ def network_payload(request: Request, config) -> dict[str, Any]:
 
 
 @router.get("/api/configuration")
-def read_configuration(request: Request, _args=Depends(require_auth)):
+def read_configuration(request: Request, include_startup: bool = True, _args=Depends(require_auth)):
     local_only(request)
     config = settings_file.load_config()
     if not config.present:
         raise HTTPException(409, message_fields("api.configuration.setupRequired"))
-    result = snapshot(config, getattr(request.app.state, "mount_reachability", None))
+    result = snapshot(config, getattr(request.app.state, "mount_reachability", None),
+                      include_startup=include_startup)
     _read_section(result, 'network', lambda: network_payload(request, config))
     sync = getattr(request.app.state, "sync", None)
     result["ledger_read_only"] = bool(sync is not None and sync.read_only)
@@ -462,6 +511,27 @@ def save_seed_sharing(request: Request, body: dict = Body(...), _args=Depends(re
     local_only(request)
     same_origin(request)
     return request.app.state.seed_sharing.save(body)
+
+
+@router.get('/api/configuration/community-sharing')
+def read_community_sharing(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    from . import community_sharing
+    state = request.app.state
+    return JSONResponse(community_sharing.snapshot(state.library_sharing, state.seed_sharing),
+                        headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/api/configuration/community-sharing')
+def save_community_sharing(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    from . import community_sharing
+    state = request.app.state
+    try:
+        return community_sharing.save(state.library_sharing, state.seed_sharing, body)
+    except ValueError as error:
+        raise HTTPException(400, error_detail(error)) from error
 
 
 @router.get('/api/configuration/seed-sharing/name')
@@ -623,11 +693,12 @@ def save_indexers(request: Request, body: dict = Body(...), _args=Depends(requir
     try:
         return Indexers(request.app.state.downloads.credentials).save(body)
     except ValueError as error:
-        raise HTTPException(400, error_detail(error)) from None
+        raise HTTPException(getattr(error, "status_code", 400), error_detail(error)) from None
     except OSError:
         raise HTTPException(400, message_fields("api.configuration.indexersNotSaved")) from None
 
 
+@router.post("/api/configuration/downloads/cloud/save")
 @router.post("/api/configuration/downloads")
 def save_downloads(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
     """地址、目标目录、等待上限与 CloudDrive2 令牌。令牌只写本机凭据文件。
@@ -637,9 +708,25 @@ def save_downloads(request: Request, body: dict = Body(...), _args=Depends(requi
     same_origin(request)
     service, roots = _downloads(request)
     try:
-        return web_downloads.save_settings(service, body, roots)
+        return web_downloads.save_settings(service, body, roots, section="cloud" if request.url.path.endswith("/cloud/save") else "legacy")
     except (ValueError, OSError) as exc:
         raise HTTPException(400, error_detail(exc)) from exc
+
+
+@router.get("/api/configuration/mount-dependencies")
+def read_mount_dependencies(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    return media_configuration.mount_dependencies()
+
+
+@router.get("/api/configuration/downloads/clouddrive/local")
+def local_clouddrive(request: Request, _args=Depends(require_auth)):
+    from .downloads_clouddrive import local_address
+    local_only(request)
+    service, _roots = _downloads(request)
+    if not service.available:
+        raise HTTPException(403, error_detail(UserValueError("errors.javBrowser.deviceNotAllowed")))
+    return {"address": local_address(preferred=request.query_params.get("address") or service.config.clouddrive_address)}
 
 
 @router.get("/api/configuration/downloads/check")
@@ -663,6 +750,49 @@ def check_downloads(request: Request, body: dict = Body(default={}), _args=Depen
     try:
         return web_downloads.check_clouddrive(service, body)
     except ValueError as exc:
+        raise HTTPException(400, error_detail(exc)) from exc
+
+
+@router.get("/api/configuration/downloads/qbittorrent/check")
+def check_saved_qbittorrent(request: Request, _args=Depends(require_auth)):
+    """按已保存的地址、账号与目录检查 qBittorrent；只登录读版本，不提交任务。"""
+    local_only(request)
+    service, roots = _downloads(request)
+    try:
+        return web_downloads.check_qbittorrent(service, {}, roots)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/configuration/downloads/qbittorrent/check")
+def check_qbittorrent(request: Request, body: dict = Body(default={}), _args=Depends(require_auth)):
+    """按页面上此刻填的 qBittorrent 值检查；没带的字段取已保存的值。"""
+    local_only(request)
+    same_origin(request)
+    service, roots = _downloads(request)
+    try:
+        return web_downloads.check_qbittorrent(service, body, roots)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/configuration/downloads/local/{client}/{action}")
+def configure_local_client(client: str, action: str, request: Request, body: dict = Body(...),
+                           _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    service, roots = _downloads(request)
+    if not service.available:
+        raise HTTPException(403, error_detail(UserValueError("errors.javBrowser.deviceNotAllowed")))
+    if action == "detect":
+        from .downloads_local_detection import detect
+        try:
+            return detect(client)
+        except UserValueError as exc:
+            raise HTTPException(400, error_detail(exc)) from exc
+    try:
+        return web_downloads.configure_local_client(service, roots, client, action, body)
+    except (ValueError, OSError) as exc:
         raise HTTPException(400, error_detail(exc)) from exc
 
 
@@ -722,6 +852,123 @@ def logout_pikpak(request: Request, _args=Depends(require_auth)):
     same_origin(request)
     service, roots = _downloads(request)
     return web_downloads.pikpak_logout(service, roots)
+
+
+def _javdb_browser_login(request: Request):
+    from .javdb_browser_login import JavDBBrowserLogin
+
+    contract = request.app.state.web_contract
+    with _BROWSER_LOGIN_LOCK:
+        if not hasattr(contract, "javdb_browser_login"):
+            contract.javdb_browser_login = JavDBBrowserLogin(contract.follow_secrets_root)
+        return contract.javdb_browser_login
+
+
+@router.get("/api/scraping/javdb-browser-login")
+def javdb_browser_login_status(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        return {"available": False, "state": "idle", "message": ""}
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.status()}
+
+
+@router.post("/api/scraping/javdb-browser-login")
+def start_javdb_browser_login(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.start()}
+
+
+@router.post("/api/scraping/javdb-browser-login/cancel")
+def cancel_javdb_browser_login(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.cancel()}
+
+
+def _check_browser_login_source(source: str) -> None:
+    from .source_browser_login import SOURCE_BROWSER_LOGIN_SOURCES
+
+    if source not in SOURCE_BROWSER_LOGIN_SOURCES:
+        raise HTTPException(404)
+
+
+def _source_browser_login(request: Request, source: str):
+    from .source_browser_login import SourceBrowserLogin
+
+    contract = request.app.state.web_contract
+    with _BROWSER_LOGIN_LOCK:
+        if not hasattr(contract, "source_browser_logins"):
+            contract.source_browser_logins = {}
+        logins = contract.source_browser_logins
+        if source not in logins:
+            logins[source] = SourceBrowserLogin(contract.follow_secrets_root, source)
+        return logins[source]
+
+
+@router.get("/api/source-browser-login/{source}")
+def source_browser_login_status(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        return {"available": False, "state": "idle", "message": ""}
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.status()}
+
+
+@router.post("/api/source-browser-login/{source}")
+def start_source_browser_login(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.start()}
+
+
+@router.post("/api/source-browser-login/{source}/cancel")
+def cancel_source_browser_login(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.cancel()}
+
+
+@router.get("/api/configuration/startup")
+def read_startup(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    config = settings_file.load_config()
+    if not config.present:
+        raise HTTPException(409, message_fields("api.configuration.setupRequired"))
+    return desktop_startup.snapshot(config)
+
+
+@router.get("/api/configuration/desktop-alerts")
+def read_desktop_alerts(request: Request, _args=Depends(require_auth)):
+    if not desktop_alerts.available() or not local_client(request):
+        return {"available": False, "enabled": False}
+    config = settings_file.load_config()
+    return {"available": bool(config.present),
+            "enabled": config.present and desktop_alerts.enabled(config.directory("state"))}
+
+
+@router.post("/api/configuration/desktop-alerts")
+def save_desktop_alerts(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    config = settings_file.load_config()
+    if not desktop_alerts.available() or not config.present:
+        raise HTTPException(409, message_fields("api.configuration.desktopAlertsUnavailable"))
+    value = body.get("enabled")
+    if not isinstance(value, bool):
+        raise HTTPException(400, message_fields("api.configuration.enabledNotBoolean"))
+    desktop_alerts.save(config.directory("state"), value)
+    return {"available": True, "enabled": value}
 
 
 @router.post("/api/configuration/startup")
@@ -880,6 +1127,35 @@ def restore_ledger(request: Request, body: dict[str, Any] = Body(default_factory
         return _ledger_backups(request).start_restore(body.get("id"))
     except (ValueError, JobAlreadyRunning) as exc:
         raise HTTPException(409, error_detail(exc)) from exc
+
+
+@router.get("/api/configuration/background-work")
+def read_background_work(request: Request, _args=Depends(require_auth)):
+    from . import background_work
+    local_only(request)
+    state = request.app.state
+    return {"precompute": background_work.enabled(state.web_contract.follow_state_root),
+            **state.loudness_queue.preferences()}
+
+
+@router.post("/api/configuration/background-work")
+def save_background_work(request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                         _args=Depends(require_auth)):
+    from . import background_work
+    local_only(request)
+    same_origin(request)
+    state = request.app.state
+    root = state.web_contract.follow_state_root
+    idle = background_work.idle_preferences(body)
+    if "precompute" in body or not idle:
+        value = background_work.save(root, body.get("precompute"))
+    else:
+        value = background_work.enabled(root)
+    if idle:
+        state.loudness_queue.configure(idle)
+        if idle.get("loudness_idle") is False or ("window" in idle and not background_work.window_open(idle["window"])):
+            state.playback_loudness.interrupt_background()
+    return {"precompute": value, **state.loudness_queue.preferences()}
 
 
 @router.get("/api/configuration/retention")
@@ -1131,6 +1407,25 @@ def restart_update(request: Request, _args=Depends(require_auth)):
         raise HTTPException(409, error_detail(exc)) from exc
 
 
+@router.post('/api/configuration/smb/remove-login')
+def remove_smb_login(request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                     _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    if not managed_configuration():
+        raise HTTPException(409, message_fields("api.configuration.fileManaged"))
+    from . import smb_media
+    with _SAVE_LOCK:
+        config = settings_file.load_config()
+        root_id = str(body.get('root_id', ''))
+        root = config.storage_roots.get(root_id)
+        if (not root or root.get('transport') != 'smb' or root.get('mount') != body.get('path')
+                or revision(config) != body.get('revision')):
+            raise HTTPException(409, message_fields("api.configuration.configurationChanged"))
+        smb_media.remove_login(config, root_id)
+    return {"removed": True}
+
+
 @router.post('/api/configuration/smb/test')
 def test_smb_connection(request: Request, body: dict[str, Any] = Body(default_factory=dict),
                         _args=Depends(require_auth)):
@@ -1327,7 +1622,7 @@ def save_access(request: Request, body: dict[str, Any] = Body(default_factory=di
                 raise HTTPException(409, message_fields("api.configuration.accessChanged"))
             if policy["mode"] == "locked":
                 raise HTTPException(409, message_fields("api.configuration.accessUnreadable"))
-            if policy["mode"] == "password" and not access.verify(policy, body.get("current_password", "")):
+            if policy["mode"] == "password" and not _current_access_proof(request, policy, body.get("current_password", "")):
                 raise HTTPException(400, _field_error("api.configuration.currentPasswordWrong", "current_password"))
             policy = access.save(path, password if body["action"] == "set" else "")
     except Timeout:
@@ -1346,6 +1641,14 @@ def save_access(request: Request, body: dict[str, Any] = Body(default_factory=di
     if policy["mode"] == "password":
         set_auth_cookie(response, request, login=True)
     return response
+
+
+def _current_access_proof(request: Request, policy: dict, supplied: str) -> bool:
+    """当前密码也可填访问口令：忘了密码时，在运行 Peach 的电脑上查看或更换口令就能重设。"""
+    token = request.app.state.settings.token
+    if token and hmac.compare_digest(supplied.encode(), token.encode()):
+        return True
+    return access.verify(policy, supplied)
 
 
 @router.post("/api/configuration/access/first")
@@ -1673,10 +1976,12 @@ def pick_folder(request: Request, body: dict[str, Any] = Body(default_factory=di
     same_origin(request)
     initial = body.get("initial")
     purpose = body.get('purpose', 'media')
-    if not isinstance(purpose, str) or purpose not in {'media', 'data'}:
+    if not isinstance(purpose, str) or purpose not in {'media', 'data', 'browser-file'}:
         raise UserValueError("errors.nasDirectories.invalidPurpose")
     from . import nas_directories
     if not nas_directories.available():
+        if purpose == 'browser-file':
+            return {'mode': 'manual', 'path': ''}
         if purpose == 'data':
             # 说明文字由页面按 container 选，容器的数据卷位置在宿主机上定，页面只读。
             container = os.environ.get('PEACH_DISTRIBUTION') == 'docker'
@@ -1692,7 +1997,8 @@ def pick_folder(request: Request, body: dict[str, Any] = Body(default_factory=di
         except OSError as exc:
             raise UserOSError("errors.nasDirectories.unreadable", status_code=409) from exc
     try:
-        path = folder_picker.pick_folder(initial if isinstance(initial, str) and initial else None)
+        picker = folder_picker.pick_history_file if purpose == 'browser-file' else folder_picker.pick_folder
+        path = picker(initial if isinstance(initial, str) and initial else None)
     except folder_picker.PickerBusy as exc:
         raise HTTPException(409, error_detail(exc)) from exc
     except folder_picker.PickerUnavailable as exc:
@@ -1755,7 +2061,7 @@ def save_configuration(request: Request, body: dict[str, Any] = Body(default_fac
             settings_file.keep_pre_identity_backup(config.path)
             temporary.write_text(settings_file.render(prepared), encoding="utf-8")
             from .smb_media import credential_transaction
-            with credential_transaction(prepared, body.get('media_sources', [])):
+            with credential_transaction(prepared, body.get('media_sources', []), previous_config=config):
                 os.replace(temporary, config.path)
             if body.get("scan_now"):
                 onboarding.request_first_scan(prepared, "configured")

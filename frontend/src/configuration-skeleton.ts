@@ -10,12 +10,12 @@ import { esc } from '@peach/legacy/core';
 import { islandButton, islandGlyph, islandSelect } from './island-skeleton';
 import { appSettingsStore } from './appearance/settings';
 import { NAVIGATION_GROUPS, normalizeNavigationOrder } from './navigation-order';
-import { diagnosticsSkeleton } from './diagnostics-skeleton';
+import { configurationContentsSkeleton, diagnosticsSkeleton } from './diagnostics-skeleton';
 import { LIBRARY_FOLDER_HELP, POLICY_SUMMARY } from './react/settings/library-policy-copy';
 import { ENTRY_LINKS_HELP, ENTRY_LINKS_HINT } from './configuration-copy';
 import { serverLabel } from './core/server-text';
 import { t } from './i18n';
-import { sectionId, sectionTitle } from './history/settings-route';
+import { configurationDescriptionKey, sectionId, sectionTitle } from './history/settings-route';
 import CREDENTIAL_REGISTRY from './react/follow-manage/credential-providers.json' with { type: 'json' };
 
 export const CLOUD_PROXY_HELP = t('settings:cloudProxy.help');
@@ -24,25 +24,28 @@ export const CLOUD_PROXY_HELP = t('settings:cloudProxy.help');
 
 export interface MediaShape { folders: number[]; cloud: boolean }
 export interface DiscoveryShape { enabled: boolean; watchLocal: boolean; cloud: boolean; webhook: boolean; prefixes: number }
-export interface CredentialsShape { done: string[] }
+export interface CredentialsShape { done: string[]; browserLogin?: string[] }
 /** 每个索引器一项：是否默认展开（还没有地址的那条展开）。 */
 export interface IndexersShape { open: boolean[] }
-export interface JavBrowserShape { enabled: boolean; ready: boolean }
+export interface JavBrowserShape { enabled: boolean; ready: boolean; display: 'checking' | 'missing' | 'required' | 'available' | 'unsupported' | 'enabled' | 'disabled' | 'unpaired'; hasCloud: boolean }
+/** 运行 Peach 的设备上有没有可供采集的浏览器；没有时来源与订阅里不画采集浏览器分区。 */
+export interface ScrapingBrowserShape { available: boolean }
 /** 每个网盘账号一项：[数据代理走代理, API 代理走代理]，走代理时多出地址、端口与认证三行。 */
 export interface CloudProxyShape { configured: boolean; accounts: [boolean, boolean][]; unlinked: number }
-export interface DownloadsShape { cloud: boolean; has115: boolean; pikpak: boolean; pikpakRoots: boolean; pikpakLoggedIn: boolean; browserLogin: boolean }
-export interface NetworkShape { port: boolean; addresses?: number; networkEditable?: boolean; lan?: boolean; proxyAddress: boolean; access: string; tunnelNamed: boolean; tunnelNamedMode: boolean; tunnelNote: boolean }
+export interface DownloadsShape { cloud: boolean; has115: boolean; pikpak: boolean; pikpakRoots: boolean; pikpakLoggedIn: boolean; browserLogin: boolean; localDownload: boolean; localFolderPicker?: boolean }
+export interface NetworkShape { port: boolean; addresses?: number; networkEditable?: boolean; lan?: boolean; proxyAddress: boolean; access: string; apiToken?: boolean; tunnelNamed: boolean; tunnelNamedMode: boolean; tunnelNote: boolean }
 /** 已登录的设备：行数，以及底栏有没有「撤销其他设备」。 */
 export interface DevicesShape { rows: number; manageable: boolean }
 export interface MaintenanceShape {
-  releaseFacts: number; releaseNotes: number; autoUpdateHelp: boolean; startupNote: boolean; desktopNote: boolean;
-  storageRows: number; storageNotes: number; reporting: boolean; reportingIdle: boolean; sharing: boolean;
-  sharingNotice: boolean; sharingIdle: boolean; facts: string[]; uninstall: boolean; uninstallHelp: boolean;
+  automatic: boolean; autoDownload: boolean; startup: boolean; desktopShortcut: boolean; relocate: boolean;
+  releaseFacts: number; releaseNotes: number; startupNote: boolean; desktopNote: boolean;
+  storage: boolean; storageRows: number; storageNotes: number; reporting: boolean; reportingIdle: boolean;
+  sharingIdle: boolean; facts: string[]; uninstall: boolean; uninstallHelp: boolean;
 }
 export interface ConfigurationShape {
   media: MediaShape; discovery: DiscoveryShape; credentials: CredentialsShape; indexers: IndexersShape;
   javBrowser: JavBrowserShape; cloudProxy: CloudProxyShape; downloads: DownloadsShape; network: NetworkShape;
-  devices: DevicesShape; maintenance: MaintenanceShape;
+  devices: DevicesShape; maintenance: MaintenanceShape; scrapingBrowser: ScrapingBrowserShape;
 }
 type Shapes = { [K in keyof ConfigurationShape]?: Partial<ConfigurationShape[K]> };
 
@@ -88,8 +91,10 @@ const heading = (name: string, aside: string, mark: boolean) => {
   const label = `<p class="w-full px-3 text-body-2-medium text-text-secondary">${mark ? `<span class="inline-flex items-center gap-1.5">${icon()}${name}</span>` : name}</p>`;
   return aside ? `<div class="flex w-full flex-wrap items-center justify-between gap-2"><div class="min-w-40 flex-1">${label}</div><div class="flex min-w-0 max-w-full">${aside}</div></div>` : label;
 };
-const section = (name: string, content: string, actions = '', { aside = '', status = '', mark = false } = {}) =>
-  `<section aria-label="${name}" class="flex w-full flex-col gap-2 wrap-anywhere">${heading(name, aside, mark)}<div class="flex w-full flex-col rounded-2xl bg-background-secondary-default pl-3">${content}${actions ? footer(actions, status) : ''}</div></section>`;
+const section = (name: string, content: string, actions = '', { aside = '', status = '', mark = false } = {}) => {
+  const label = esc(name);
+  return `<section aria-label="${label}" class="flex w-full flex-col gap-2 wrap-anywhere">${heading(label, aside, mark)}<div class="flex w-full flex-col rounded-2xl bg-background-secondary-default pl-3">${content}${actions ? footer(actions, status) : ''}</div></section>`;
+};
 /** 同 BoardUI `SettingsRow`；`lead` 是行首图标的占位。 */
 const controlRow = (label: string, description: string, control: string, lead = '') => {
   const body = `<div class="flex min-w-0 flex-col"><p class="text-body-regular text-text-primary">${label}</p>${description ? `<p class="text-body-2-regular text-text-secondary">${description}</p>` : ''}</div>`;
@@ -101,22 +106,22 @@ const valueRow = (label: string, description = '', width = '4em') => controlRow(
 const help = (content: string) => `<p class="text-body-2-regular text-text-secondary">${content}</p>`;
 const fieldLabel = (label: string) => `<p class="text-body-medium text-text-primary">${label}</p>`;
 const inputField = (label: string, hint = '') => `<div class="flex w-full flex-col items-start gap-1"><span class="flex items-center gap-0.5 text-body-medium text-text-primary">${label}</span>${input()}${hint ? `<span class="pt-px text-caption-1-medium text-text-secondary">${hint}</span>` : ''}</div>`;
-const selectField = (label: string) => `<div class="flex flex-col gap-1">${fieldLabel(label)}${islandSelect(text('8em'))}</div>`;
+const selectField = (label: string, description = '') => `<div class="flex flex-col gap-1">${fieldLabel(label)}${islandSelect(text('8em'))}${description ? help(description) : ''}</div>`;
 const check = (label: string) => `<span class="flex items-center gap-2 text-body-regular text-text-primary">${block('16px', '16px')}${label}</span>`;
 const marked = (label: string) => `<span class="inline-flex items-center gap-1">${icon()}${label}</span>`;
 /** 折叠行（`Disclosure` 的 summary）：箭头与名字；展开时箭头转下。 */
-const summary = (label: string, open = false) => `<span class="flex w-fit items-center gap-1 text-body-2-medium text-text-secondary">${islandGlyph('chevron-right', `size-(--icon-inline) shrink-0${open ? ' rotate-90' : ''}`)}${label}</span>`;
+const summary = (label: string, open = false) => `<span class="flex w-full items-center justify-between gap-3 py-4 text-headline-medium text-text-primary">${label}${islandGlyph('chevron-right', `size-5 shrink-0 text-foreground-icon-tertiary ${open ? '-rotate-90' : 'rotate-90'}`)}</span>`;
 /* 读数一行一条；缺工具的 FFmpeg、untrunc 两行是一段说明加一条下载链接，画成三行字。 */
 const DEPENDENCY_FACTS = new Set(['FFmpeg', 'untrunc']);
 const facts = (terms: string[]) => `<dl class="ui-settings-facts flex flex-col">${terms.map(term => `<div class="flex min-h-11 items-center justify-between gap-4 border-b border-separator-border py-2.5 pr-3 last:border-b-0"><dt class="flex max-w-1/2 min-w-0 shrink-0 items-center gap-2 text-body-regular text-text-secondary">${term}</dt><dd class="flex min-w-0 flex-wrap items-center justify-end gap-2 text-body-regular text-text-primary">${DEPENDENCY_FACTS.has(term) ? text('100%') + text('80%') + text('6em') : text('6em')}</dd></div>`).join('')}</dl>`;
 
 /* ---------- 来源凭据：站点清单是静态登记 ---------- */
 
-interface CredentialProvider { provider: string; label: string; requirement: string; fields?: string[]; why?: string; where?: string; howto?: string }
+interface CredentialProvider { provider: string; label: string; requirement: string; fields?: string[]; why?: string; where?: string; howto?: string; browser_login?: boolean }
 /** 与 `/api/follow/credentials` 的静态部分一致，由 `tests/test_follow_web.py` 对照接口核对。 */
 export const CREDENTIAL_PROVIDERS: readonly CredentialProvider[] = CREDENTIAL_REGISTRY;
 
-export interface CredentialSkeletonRow extends CredentialProvider { done: boolean; open: boolean }
+export interface CredentialSkeletonRow extends CredentialProvider { done: boolean; open: boolean; browserLogin: boolean }
 
 /** 凭据说明的当前语言：按 provider 取 `labels.followSecrets.<why|howto>.<provider>`，没有译文用登记里的原文。 */
 const guide = (row: CredentialProvider, part: 'why' | 'howto'): string =>
@@ -126,9 +131,10 @@ const guide = (row: CredentialProvider, part: 'why' | 'howto'): string =>
  *  展开规则与终态同一条：必填且没配好的展开。 */
 export function credentialSkeletonRows(shape = rememberedShape('credentials')): CredentialSkeletonRow[] {
   const done = new Set(list(shape?.done, 64, String));
+  const available = new Set(list(shape?.browserLogin, 64, String));
   return CREDENTIAL_PROVIDERS.map(entry => {
     const configured = done.has(entry.provider);
-    return { ...entry, done: configured, open: entry.requirement === 'required' && !configured };
+    return { ...entry, browserLogin: Boolean(entry.browser_login && available.has(entry.provider)), done: configured, open: entry.requirement === 'required' && !configured };
   });
 }
 
@@ -141,10 +147,14 @@ function credentialRow(row: CredentialSkeletonRow): string {
   if (!configurable) {
     return `<div class="flex flex-wrap items-center gap-3 border-b border-separator-border px-6 py-5 last:border-b-0 max-sm:px-4">${head}${row.requirement === 'blocked' && row.why ? help(esc(guide(row, 'why'))) : ''}</div>`;
   }
-  const form = row.open ? '<div class="flex flex-col gap-2 pt-3"><div class="flex flex-col gap-3">'
-    + help(`${esc(guide(row, 'why'))}${row.where ? ` ${t('follow:sourceCredentials.getCredentials')}` : ''}`) + (row.howto ? help(esc(guide(row, 'howto'))) : '')
-    + `<div class="flex w-full flex-col gap-3">${fields.map(name => inputField(esc(name))).join('')}</div>`
-    + `<div class="flex flex-wrap items-center gap-2">${button(t('settings:shared.saveSettings'))}</div>${summary(t('follow:sourceCredentials.credentialsFile'))}</div></div>` : '';
+  const manual = row.browserLogin ? summary(t('manage:sourceSettings.manualCredentials'))
+    : (row.howto ? help(esc(guide(row, 'howto'))) : '')
+      + `<div class="flex w-full flex-col gap-3">${fields.map(name => inputField(esc(name))).join('')}</div>`
+      + `<div class="flex flex-wrap items-center gap-2">${button(t('settings:shared.saveSettings'))}</div>`;
+  const form = row.open ? '<div class="flex flex-col gap-2 pb-4"><div class="flex flex-col gap-3">'
+    + help(`${esc(guide(row, 'why'))}${row.where ? ` ${t('follow:sourceCredentials.getCredentials')}` : ''}`)
+    + (row.browserLogin ? `<div class="self-start">${button(t('manage:sourceSettings.browserSignIn'))}</div>` : '')
+    + manual + summary(t('follow:sourceCredentials.credentialsFile')) + '</div></div>' : '';
   return `<div class="flex flex-col gap-2 border-b border-separator-border px-6 py-5 last:border-b-0 max-sm:px-4">${head}<div>${summary(row.done ? t('follow:sourceCredentials.editCredentials') : t('follow:sourceCredentials.enterCredentials'), row.open)}${form}</div></div>`;
 }
 
@@ -164,8 +174,12 @@ export function credentialsSkeleton(): string {
 
 export function indexersSkeleton(): string {
   const open = list(rememberedShape('indexers')?.open, 20, on);
-  const rows = open.map(expanded => `<div class="min-w-0 border-t border-separator-border pt-2"><span class="flex w-full min-w-0 items-center gap-1 text-body-2-medium">${islandGlyph('chevron-right', `size-(--icon-inline) shrink-0 text-text-secondary${expanded ? ' rotate-90' : ''}`)}${text('6em')}${text('12em')}</span>`
-    + (expanded ? `<div class="flex flex-col gap-2 pt-3"><div class="flex min-w-0 flex-col gap-4">${inputField(t('settings:shared.name'))}${inputField(t('settings:indexers.torznabUrl'))}${inputField('API key')}<div class="flex flex-wrap items-center gap-x-6 gap-y-2">${check(t('settings:shared.enable'))}${button(t('settings:shared.remove'), 'secondary', 'small')}</div></div></div>` : '')
+  const actions = '<div class="flex min-h-10 items-center justify-between gap-3">'
+    + `<div class="flex items-center gap-2 text-body-medium text-text-primary">${block('42px', '24px')}${t('settings:shared.enable')}</div>`
+    + islandButton({ label: t('settings:shared.remove'), variant: 'secondary', size: 'small', glyph: 'trash', attrs: wait })
+    + '</div>';
+  const rows = open.map(expanded => `<div class="min-w-0 border-t border-separator-border pt-2">${summary(text('6em') + text('12em'), expanded)}`
+    + (expanded ? `<div class="flex flex-col gap-2 pb-4"><div class="flex min-w-0 flex-col gap-4">${inputField(t('settings:shared.name'))}${inputField(t('settings:indexers.torznabUrl'))}${inputField('API key')}${actions}</div></div>` : '')
     + '</div>').join('');
   return section(t('settings:indexers.title'), stack(`<div class="flex min-w-0 flex-col gap-4">${summary(t('settings:indexers.connectHelp'))}${rows}</div>`), button(t('settings:indexers.add'), 'secondary') + button(t('settings:shared.saveSettings')));
 }
@@ -175,15 +189,22 @@ export function indexersSkeleton(): string {
 export function javBrowserSkeleton(): string {
   const shape = rememberedShape('javBrowser');
   const enabled = on(shape?.enabled);
+  const display = shape?.display;
+  const action = display === 'missing' ? button(t('settings:userscriptStatus.install'))
+    : display === 'required' || display === 'available' ? button(t('settings:userscriptStatus.update'))
+    : display === 'enabled' ? button(t('settings:browserAdd.reconnect'), 'secondary')
+    : display === 'unpaired' || display === 'disabled' ? button(t('settings:browserAdd.connect')) : '';
   const status = '<div class="min-w-0 bg-background-primary-default rounded-2xl shadow-card p-5 border border-border-button-default flex flex-col gap-3">'
     + `<div class="flex flex-wrap items-center justify-between gap-3"><span class="text-body-medium text-text-primary">${t('settings:userscriptStatus.title')}</span>${text('4em')}</div>`
+    + (display && display !== 'missing' && display !== 'checking' ? `<p class="text-body-regular text-text-secondary">${text('8em')}</p>` : '')
     + `<div class="flex flex-wrap items-center justify-between gap-3"><span class="text-body-regular text-text-secondary">${t('settings:userscriptStatus.addFromBrowser')}</span>${chip()}</div>`
     + `<p class="text-caption-1-regular text-text-secondary">${text('70%')}</p>`
-    + `<div class="flex flex-wrap items-center gap-2">${button(t('settings:userscriptStatus.checkAgain'), 'secondary')}</div></div>`;
-  return section(t('settings:javBrowser.title'), stack(`<div class="flex min-w-0 flex-col gap-4">${status}${selectField(t('settings:browserAdd.channel'))}`
-    + `${on(shape?.ready) ? '' : help(t('settings:browserAdd.needsCloudDrive'))}`
-    + `<div>${row(t('settings:browserAdd.wantOnNoMatch'), t('settings:browserAdd.wantOnNoMatchHelp'))}</div>${inputField(t('settings:browserAdd.peachUrl'))}</div>`),
-  (enabled ? button(t('settings:javBrowser.disable'), 'secondary') : '') + button(enabled ? t('settings:javBrowser.updateChannelToken') : t('settings:javBrowser.enable')));
+    + `<div class="flex flex-wrap items-center gap-2">${action}${button(t('settings:userscriptStatus.checkAgain'), 'secondary')}</div></div>`;
+  return section(t('settings:javBrowser.title'), stack(`<div class="flex min-w-0 flex-col gap-4">${status}${help(t('settings:browserAdd.lookupHelp'))}`
+    + (on(shape?.ready) ? selectField(t('settings:browserAdd.channel')) : `<div class="flex flex-col gap-2">${help(t('settings:browserAdd.needsCloudDrive'))}<div class="flex flex-wrap items-center gap-2">`
+      + (on(shape?.hasCloud) ? button(t('settings:cloudDownload.title'), 'secondary', 'small') : '') + button(t('settings:localDownload.title'), 'secondary', 'small') + '</div></div>')
+    + `<div>${row(t('settings:browserAdd.wantOnNoMatch'), t('settings:browserAdd.wantOnNoMatchHelp'))}</div></div>`),
+  enabled ? button(t('settings:javBrowser.disable'), 'secondary') : '');
 }
 
 /* ---------- CloudDrive 代理：账号数随配置 ---------- */
@@ -226,7 +247,7 @@ export function mediaSkeletonShape(shape = rememberedShape('media')): MediaShape
   return folders.length ? { folders, cloud: on(shape?.cloud) } : { folders: [1], cloud: false };
 }
 
-/** 自动发现新文件：三行开关是固定的；开着时的说明、Webhook 行与前缀表随配置。 */
+/** 自动发现新文件：三行开关与路径映射固定，状态和 Webhook 随配置。 */
 export function discoverySkeleton(): string {
   const shape = rememberedShape('discovery');
   const enabled = on(shape?.enabled);
@@ -234,58 +255,88 @@ export function discoverySkeleton(): string {
   const webhook = cloud && on(shape?.webhook);
   const prefixRow = `<div class="flex items-start gap-2"><span class="min-w-0 flex-1">${input()}</span>${islandSelect(text('4em'), { prefix: t('settings:pushDiscovery.mapsTo') })}${islandButton({ glyph: 'trash', variant: 'secondary', attrs: wait })}</div>`;
   return section(t('settings:fileDiscovery.title'), stack(`<div class="flex flex-wrap items-center gap-2"><span class="text-body-regular text-text-secondary">${t('settings:pushDiscovery.localMonitoring')}</span>${chip()}</div>`)
-    + row(t('settings:fileDiscovery.autoImport'), enabled ? text('10em') : '') + row(t('settings:fileDiscovery.monitorLocal'), enabled && on(shape?.watchLocal) ? text('12em') : '')
-    + row(t('settings:fileDiscovery.cloudNotify'), t('settings:fileDiscovery.cloudNotifyHelp')) +(cloud ? controlRow(t('settings:fileDiscovery.webhookConfig'), text('20em'), '') : '')
-    + (webhook ? stack(summary(t('settings:fileDiscovery.viewConfig')), true) : '')
-    + (cloud ? stack(`<div class="flex flex-col gap-3">${fieldLabel(t('settings:pushDiscovery.cloudPrefixes'))}<div class="flex flex-col gap-3">${prefixRow.repeat(count(shape?.prefixes, 20))}</div><div>${button(t('settings:pushDiscovery.addPrefix'), 'secondary')}</div></div>`, true) : ''),
+    + row(t('settings:fileDiscovery.autoImport'), t('settings:fileDiscovery.autoImportHelp') + (enabled ? `<br>${text('10em')}` : ''))
+    + row(t('settings:fileDiscovery.monitorLocal'), t('settings:fileDiscovery.monitorLocalHelp') + (enabled && on(shape?.watchLocal) ? `<br>${text('12em')}` : ''))
+    + row(t('settings:fileDiscovery.cloudNotify'), t('settings:fileDiscovery.cloudNotifyHelp'))
+    + (cloud ? stack(`<div class="flex flex-col gap-1">${fieldLabel(t('settings:fileDiscovery.webhookConfig'))}${help(text('20em'))}</div>`
+      + (webhook ? summary(t('settings:fileDiscovery.viewConfig')) : ''), true) : '')
+    + stack(`<div class="flex flex-col gap-3">${fieldLabel(t('settings:pushDiscovery.cloudPrefixes'))}${help(t('settings:pushDiscovery.cloudPrefixesHelp'))}<div class="flex flex-col gap-3">${prefixRow.repeat(count(shape?.prefixes, 20))}</div><div>${button(t('settings:pushDiscovery.addPrefix'), 'secondary')}</div></div>`, true),
   (webhook ? button(t('settings:fileDiscovery.rotateSecret'), 'secondary') : '') + button(t('settings:shared.saveSettings')));
 }
 
 /** 媒体库与目录：图例、每个媒体库的标题行、文件夹行与它自己的添加键，最下面添加媒体库与底部动作。 */
+function configurationGroupsSkeleton(groups: [string, string][]) {
+  return `<div class="flex min-w-0 flex-col gap-5">${configurationContentsSkeleton(groups.map(([label]) => label))}
+    <div class="flex min-w-0 flex-col gap-8">${groups.map(([, content]) => content).join('')}</div>
+  </div>`;
+}
+
 const media = () => {
   const shape = mediaSkeletonShape();
-  return section(t('settings:libraryFolders.title'), stack(`${legend}<div class="flex flex-col gap-4">${shape.folders.map(folders => libraryBlock(folders, shape.folders.length)).join('')}</div>
+  const folders = section(t('settings:libraryFolders.title'), stack(`${legend}<div class="flex flex-col gap-4">${shape.folders.map(folders => libraryBlock(folders, shape.folders.length)).join('')}</div>
   <div class="self-start">${button(t('settings:mediaLibraries.addLibrary'), 'secondary')}</div>
   <p class="text-body-2-regular text-text-secondary">${LIBRARY_FOLDER_HELP}</p>
   ${shape.cloud ? cloudHelp : ''}<span class="text-body-medium text-text-primary">${text('15em')}</span>`),
-  button(t('settings:shared.saveSettings')), { status: t('settings:libraryFolders.restartNotice') })
-  + (shape.cloud ? cloudProxySkeleton() : '')
-  + discoverySkeleton()
-  + section(t('settings:codePatterns.title'), stack(`${text('90%')}${text('60%')}<span class="skeleton ui-configuration-skeleton-input" style="width:100%;height:88px"></span>`), button(t('settings:shared.saveSettings')))
-  + section(t('settings:videoPreviews.title'), row(t('settings:videoPreviews.generate'), t('settings:videoPreviews.generateHelp'))
+  button(t('settings:shared.saveSettings')), { status: t('settings:libraryFolders.restartNotice') });
+  const patterns = section(t('settings:codePatterns.title'), stack(`${text('90%')}${text('60%')}<span class="skeleton ui-configuration-skeleton-input" style="width:100%;height:88px"></span>`), button(t('settings:shared.saveSettings')));
+  const previews = section(t('settings:videoPreviews.title'), row(t('settings:videoPreviews.generate'), t('settings:videoPreviews.generateHelp'))
     + row(t('settings:videoPreviews.timeline'), t('settings:videoPreviews.timelineHelp'), 'ui-configuration-skeleton-select')
     + row(t('settings:videoPreviews.decoder'), t('settings:videoPreviews.decoderHelp'), 'ui-configuration-skeleton-select'));
+  const transcode = section(t('settings:transcoding.title'), row(t('settings:transcoding.mode'), '', 'ui-configuration-skeleton-select')
+    + row(t('settings:transcoding.quality'), t('settings:transcoding.qualityHelp'), 'ui-configuration-skeleton-select'));
+  const groups: [string, string][] = [[t('settings:libraryFolders.title'), folders]];
+  if (shape.cloud) groups.push([t('settings:cloudProxy.title'), cloudProxySkeleton()]);
+  groups.push([t('settings:fileDiscovery.title'), discoverySkeleton()], [t('settings:codePatterns.title'), patterns],
+    [t('settings:videoPreviews.title'), previews], [t('settings:transcoding.title'), transcode], [t('settings:taskSpeed.title'), '']);
+  return configurationGroupsSkeleton(groups);
 };
 
 /* ---------- 来源与订阅 ---------- */
 
-const subscriptions = () => `<div>${button(t('settings:sourceSettings.sourcesLink'), 'secondary')}</div>`
-  + credentialsSkeleton()
-  + section(t('settings:followFetch.title'), controlRow(t('settings:followFetch.autoCheck'), '', `<span class="flex items-center gap-2"><span class="skeleton ui-configuration-skeleton-toggle"></span><span class="skeleton ui-configuration-skeleton-input" style="width:96px"></span></span>`)
-    + valueRow(t('settings:followFetch.feedSchedule')) + row(t('settings:followFetch.initialRange'), t('settings:followFetch.initialRangeHelp'), 'ui-configuration-skeleton-select')
-    + valueRow(t('settings:followFetch.avatarRefresh'), t('settings:followFetch.avatarRefreshHelp')) + valueRow(t('settings:followFetch.faviconRefresh'), t('settings:followFetch.faviconRefreshHelp')))
-  + section(t('settings:scrapingBrowser.title'), row(t('settings:scrapingBrowser.mode'), t('settings:scrapingBrowser.modeHelp'), 'ui-configuration-skeleton-select'))
-  + section(t('settings:wantSearch.title'), row(t('settings:wantSearch.interval'), t('settings:wantSearch.intervalHelp'), 'ui-configuration-skeleton-select')
-    + row(t('settings:wantSearch.giveUp'), t('settings:wantSearch.giveUpHelp'), 'ui-configuration-skeleton-select'))
-  + section(t('settings:coverFallback.title'), row(t('settings:coverFallback.javdb'), t('settings:coverFallback.javdbHelp')))
-  + indexersSkeleton()
-  + section(t('settings:entryLinks.title'), stack(`<p class="text-body-2-regular text-text-secondary">${ENTRY_LINKS_HELP}</p>${inputField(marked(t('settings:entryLinks.siteAddress', { site: 'JavDB' })), ENTRY_LINKS_HINT)}${inputField(marked(t('settings:entryLinks.siteAddress', { site: 'MISSAV' })), ENTRY_LINKS_HINT)}`), button(t('settings:shared.saveSettings')));
+const scheduleRow = (label: string, description: string) => controlRow(label, description,
+  '<span class="flex shrink-0 items-center gap-2"><span class="skeleton ui-configuration-skeleton-toggle"></span><span class="skeleton ui-configuration-skeleton-input" style="width:96px"></span></span>');
+
+const subscriptions = () => configurationGroupsSkeleton([
+  [t('follow:sourceCredentials.sectionTitle'), `<div class="flex min-w-0 flex-col gap-6"><div>${button(t('settings:sourceSettings.sourcesLink'), 'secondary')}</div>${credentialsSkeleton()}</div>`],
+  [t('settings:followFetch.title'), section(t('settings:followFetch.title'), scheduleRow(t('settings:followFetch.autoCheck'), t('settings:followSchedule.autoCheckHelp'))
+    + scheduleRow(t('settings:followFetch.feedSchedule'), t('settings:followSchedule.feedScheduleHelp'))
+    + row(t('settings:followFetch.initialRange'), t('settings:followFetch.initialRangeHelp'), 'ui-configuration-skeleton-select')
+    + valueRow(t('settings:followFetch.avatarRefresh'), t('settings:followFetch.avatarRefreshHelp')) + valueRow(t('settings:followFetch.faviconRefresh'), t('settings:followFetch.faviconRefreshHelp')))],
+  ...(rememberedShape('scrapingBrowser')?.available === false ? [] : [[t('settings:scrapingBrowser.title'),
+    section(t('settings:scrapingBrowser.title'), row(t('settings:scrapingBrowser.mode'), t('settings:scrapingBrowser.modeHelp'), 'ui-configuration-skeleton-select'))] as [string, string]]),
+  [t('settings:coverFallback.title'), section(t('settings:coverFallback.title'), row(t('settings:coverFallback.javdb'), t('settings:coverFallback.javdbHelp')))],
+  [t('settings:entryLinks.title'), section(t('settings:entryLinks.title'), stack(`<p class="text-body-2-regular text-text-secondary">${ENTRY_LINKS_HELP}</p>${inputField(marked(t('settings:entryLinks.siteAddress', { site: 'JavDB' })), ENTRY_LINKS_HINT)}${inputField(marked(t('settings:entryLinks.siteAddress', { site: 'MISSAV' })), ENTRY_LINKS_HINT)}`), button(t('settings:shared.saveSettings')))],
+  [t('settings:indexers.title'), indexersSkeleton()],
+  [t('settings:wantSearch.title'), section(t('settings:wantSearch.title'), row(t('settings:wantSearch.interval'), t('settings:wantSearch.intervalHelp'), 'ui-configuration-skeleton-select')
+    + row(t('settings:wantSearch.giveUp'), t('settings:wantSearch.giveUpHelp'), 'ui-configuration-skeleton-select'))],
+]);
 
 /* ---------- 下载渠道：云下载与 PikPak 两块随媒体库里的网盘出现 ---------- */
 
 const downloads = () => {
   const shape = rememberedShape('downloads');
   const pikpak = on(shape?.pikpak);
-  const roots = on(shape?.pikpakRoots) ? selectField(marked(t('settings:cloudDownload.pikpakRootDirectory')))
+  const roots = on(shape?.pikpakRoots) ? selectField(marked(t('settings:cloudDownload.pikpakRootDirectory')), t('settings:cloudDownload.pikpakRootDirectoryHelp'))
     : `<div class="flex flex-col gap-1">${fieldLabel(marked(t('settings:cloudDownload.pikpakRootDirectory')))}${help(t('settings:cloudDownload.addPikpakMount'))}</div>`;
-  const cloud = on(shape?.cloud) ? section(t('settings:cloudDownload.title'), stack(inputField(t('settings:cloudDownload.cloudDriveUrl')) + inputField(t('settings:cloudDownload.apiToken'), t('settings:cloudDownload.apiTokenHelp'))
+  const cloud = on(shape?.cloud) ? section(t('settings:cloudDownload.title'), stack(inputField(t('settings:cloudDownload.cloudDriveUrl'), t('settings:cloudDownload.cloudDriveUrlHelp')) + inputField(t('settings:cloudDownload.apiToken'), t('settings:cloudDownload.apiTokenHelp'))
     + (on(shape?.has115) ? inputField(marked(t('settings:cloudDownload.target115')), t('settings:cloudDownload.target115Help')) : '')
     + (pikpak ? inputField(marked(t('settings:cloudDownload.targetPikpak')), t('settings:cloudDownload.targetPikpakHelp')) + roots : '')
     + inputField(t('settings:cloudDownload.maxWait'), text('14em'))), button(t('settings:cloudDownload.testConnection'), 'secondary') + button(t('settings:shared.saveSettings'))) : '';
   const loggedIn = on(shape?.pikpakLoggedIn);
   const account = pikpak ? section(t('settings:pikpakAccount.title'), loggedIn ? facts([t('settings:shared.account'), text('4em')]) : stack(inputField(t('settings:shared.account')) + inputField(t('settings:shared.password')) + check(t('settings:pikpakAccount.rememberPassword'))),
     loggedIn ? button(t('settings:shared.signOut'), 'secondary') : (on(shape?.browserLogin) ? button(t('settings:pikpakAccount.browserSignIn'), 'secondary') : '') + button(t('settings:shared.signIn')), { aside: chip(), mark: true }) : '';
-  return cloud + account + javBrowserSkeleton();
+  const local = on(shape?.localDownload) ? section(t('settings:localDownload.title'), stack(
+    selectField(t('settings:localDownload.client')) + help(t('settings:localDownload.help'))
+    + inputField(t('settings:localDownload.address', { name: 'qBittorrent' })) + inputField(t('settings:localDownload.username', { name: 'qBittorrent' })) + inputField(t('settings:localDownload.password', { name: 'qBittorrent' }))
+    + (shape?.localFolderPicker
+      ? `<div class="flex flex-col gap-1">${fieldLabel(t('settings:localDownload.savePath'))}<div class="flex items-center gap-2"><span class="min-w-0 flex-1">${input()}</span>${islandButton({ glyph: 'folder-search', variant: 'secondary', attrs: wait })}</div>${help(t('settings:localDownload.savePathHint', { name: 'qBittorrent' }))}</div>`
+      : inputField(t('settings:localDownload.savePath'), t('settings:localDownload.savePathHint', { name: 'qBittorrent' }))) + selectField(marked(t('settings:localDownload.mediaRoot')))),
+  button(t('settings:cloudDownload.testConnection'), 'secondary') + button(t('settings:shared.saveSettings'))) : '';
+  const groups: [string, string][] = [];
+  if (account) groups.push([t('settings:pikpakAccount.title'), account]);
+  if (cloud) groups.push([t('settings:cloudDownload.title'), cloud]);
+  groups.push([t('settings:localDownload.title'), local], [t('settings:javBrowser.title'), javBrowserSkeleton()]);
+  return configurationGroupsSkeleton(groups);
 };
 
 /* ---------- 网络与访问 ---------- */
@@ -336,15 +387,25 @@ const network = () => {
     : help(TUNNEL_HELP.quick)) + (on(shape?.tunnelNote) ? block('100%', '64px') : '');
   const addresses = count(shape?.addresses, 3);
   const addressFields = Array.from({ length: addresses }, (_, i) => `<div class="flex min-w-0 flex-wrap items-end gap-2"><div class="min-w-0 flex-1">${inputField([t('settings:accessAddress.localUrl'), t('settings:accessAddress.phoneUrl'), t('settings:accessAddress.alternateIp')][i]!)}</div>${button(t('settings:accessAddress.copyUrl'), 'secondary')}</div>`).join('');
-  return (addresses || on(shape?.port) ? section(t('settings:accessUrls.title'), stack(addressFields + (addresses ? block('100%', '40px') : '')
+  const accessUrls = addresses || on(shape?.port) ? section(t('settings:accessUrls.title'), stack(addressFields + (addresses ? block('100%', '40px') : '')
       + (on(shape?.networkEditable) ? `<div class="flex flex-col gap-1.5">${fieldLabel(t('settings:accessAddress.whoCanConnect'))}${block('min(100%, 20em)', '36px')}</div>` + (on(shape?.lan) ? inputField(t('settings:accessUrls.lanUrl')) : '') : '')
       + (on(shape?.port) ? inputField(t('settings:accessUrls.port')) : '')), on(shape?.port) ? button(t('settings:shared.saveSettings')) : '',
-      on(shape?.port) ? { status: t('settings:accessUrls.restartNotice') } : {}) : '')
-    + section(t('settings:accessPassword.title'), stack(accessBody(mode)), mode === 'locked' ? '' : button(t('settings:shared.saveSettings')))
-    + (mode === 'password' || mode === 'legacy' ? devicesSkeleton() : '')
-    + section(t('settings:remoteAccess.title'), stack((named ? block('10.5em', '36px') : '') + tunnel),
-      button(t('settings:remoteAccess.start'), named ? 'secondary' : 'primary') + (named ? button(t('settings:shared.saveSettings')) : ''), { aside: chip() })
-    + section(t('settings:peachProxy.title'), row(t('settings:peachProxy.mode'), t('settings:peachProxy.modeHelp'), 'ui-configuration-skeleton-select') + (on(shape?.proxyAddress) ? stack(inputField(t('settings:peachProxy.url')), true) : ''), button(t('settings:shared.saveSettings')));
+      on(shape?.port) ? { status: t('settings:accessUrls.restartNotice') } : {}) : '';
+  const access = section(t('settings:accessPassword.title'), stack(accessBody(mode)), mode === 'locked' ? '' : button(t('settings:shared.saveSettings')));
+  const devices = mode === 'password' || mode === 'legacy' ? devicesSkeleton() : '';
+  const remote = section(t('settings:remoteAccess.title'), stack((named ? block('10.5em', '36px') : '') + tunnel),
+      button(t('settings:remoteAccess.start'), named ? 'secondary' : 'primary') + (named ? button(t('settings:shared.saveSettings')) : ''), { aside: chip() });
+  const proxy = section(t('settings:peachProxy.title'),
+    row(t('settings:peachProxy.mode'), t('settings:peachProxy.modeHelp'), 'ui-configuration-skeleton-select')
+    + row(t('settings:peachProxy.website'), t('settings:peachProxy.websiteHelp'), 'ui-configuration-skeleton-select')
+    + (on(shape?.proxyAddress) ? stack(inputField(t('settings:peachProxy.url')), true) : ''), button(t('settings:shared.saveSettings')));
+  const groups: [string, string][] = [];
+  if (accessUrls) groups.push([t('settings:accessUrls.title'), accessUrls]);
+  groups.push([t('settings:accessPassword.title'), access]);
+  if (devices) groups.push([t('settings:signedInDevices.title'), devices]);
+  if (shape?.apiToken) groups.push([t('settings:accessToken.title'), section(t('settings:accessToken.title'), stack(help(t('settings:accessToken.help'))))]);
+  groups.push([t('settings:certificateTrust.title'), ''], [t('settings:remoteAccess.title'), remote], [t('settings:peachProxy.title'), proxy]);
+  return configurationGroupsSkeleton(groups);
 };
 
 /* ---------- 应用与维护 ---------- */
@@ -360,33 +421,91 @@ const maintenance = () => {
   const storageNotes = count(shape?.storageNotes, 3);
   const runtime = list(shape?.facts, 12, entry => esc(String(entry)));
   const idle = `<span class="self-start">${chip('6em')}</span>`;
-  /* 数据上传与卸载两块服务端总会给；没有记录时也画上，只是不画随状态出现的提示。 */
+  /* 无配置页读数时先画常见分区。 */
   const given = (value: unknown) => shape ? on(value) : true;
+  const storage = shape?.storage !== false;
   const reporting = given(shape?.reporting) ? row(t('settings:dataSharing.reportErrors'), t('settings:dataSharing.reportErrorsHelp')) + (on(shape?.reportingIdle) ? stack(idle, true) : '') : '';
-  const sharing = given(shape?.sharing) ? `<div class="border-t border-separator-border">${row(t('settings:librarySharing.uploadDetails'), on(shape?.sharingNotice) ? text('12em') : '')}${on(shape?.sharingIdle) ? stack(idle, true) : ''}${footer(button(t('settings:librarySharing.preview'), 'secondary'))}</div>` : '';
-  return section(t('settings:releaseUpdates.check'), facts(releaseFacts) + (releaseNotes ? stack(help(text('50%')).repeat(releaseNotes), true) : ''),
+  const sharing = row(t('settings:communitySharing.enable'), t('settings:communitySharing.description'))
+    + (on(shape?.sharingIdle) ? stack(idle, true) : '')
+    + footer(button(t('settings:communitySharing.preview'), 'secondary'), chip('5em'));
+  const updates = section(t('settings:releaseUpdates.check'), facts(releaseFacts) + (releaseNotes ? stack(help(text('50%')).repeat(releaseNotes), true) : ''),
     button(t('settings:releaseUpdates.check')), { aside: chip('4em'), status: text('5em') })
-    + section(t('settings:autoUpdate.title'), row(t('settings:autoUpdate.autoCheck')) + row(t('settings:autoUpdate.autoDownload'), t('settings:autoUpdate.autoDownloadHelp')) +row(t('settings:autoUpdate.frequency'), on(shape?.autoUpdateHelp) ? text('12em') : '', 'ui-configuration-skeleton-select'), button(t('settings:shared.saveSettings')))
-    + section(t('settings:startup.title'), row(t('settings:startup.launchAtStartup')) + row(t('settings:startup.trayOnly'), t('settings:startup.trayOnlyHelp')) +row(t('settings:startup.desktopShortcut'), on(shape?.desktopNote) ? text('12em') : '')
-      + (on(shape?.startupNote) ? stack(help(text('60%')), true) : ''), button(t('settings:shared.saveSettings')))
-    + section(t('settings:transcoding.title'), row(t('settings:transcoding.mode'), t('settings:transcoding.modeHelp'), 'ui-configuration-skeleton-select')
-      + row(t('settings:transcoding.quality'), t('settings:transcoding.qualityHelp'), 'ui-configuration-skeleton-select'))
-    + section(t('settings:diskUsage.title'), facts([t('settings:shared.dataDirectory'), t('settings:diskUsage.disk')])
+    + (on(shape?.automatic) ? section(t('settings:autoUpdate.title'),
+      row(t('settings:autoUpdate.autoCheck'), t('settings:autoUpdate.autoCheckHelp'))
+      + row(t('settings:autoUpdate.frequency'), '', 'ui-configuration-skeleton-select')
+      + (on(shape?.autoDownload) ? row(t('settings:autoUpdate.autoDownload'), t('settings:autoUpdate.autoDownloadHelp')) : ''),
+    button(t('settings:shared.saveSettings'))) : '');
+  const backgroundTasks = section(t('settings:backgroundWork.title'),
+    controlRow(t('settings:backgroundWork.windowLabel'), t('settings:backgroundWork.windowHelp'), block('8em', '36px'))
+    + ['loudness', 'playbackCache', 'previews', 'timeline', 'images', 'idlePages', 'precompute'].map(key =>
+      row(t(`settings:backgroundWork.${key}`), t(`settings:backgroundWork.${key}Help`))).join(''));
+  const runtimeCards = (given(shape?.startup) ? section(t('settings:startup.title'),
+      row(t('settings:startup.launchAtStartup'), t('settings:startup.launchAtStartupHelp'))
+      + row(t('settings:startup.trayOnly'), t('settings:startup.trayOnlyHelp'))
+      + (on(shape?.desktopShortcut) ? row(t('settings:startup.desktopShortcut'), on(shape?.desktopNote) ? text('12em') : '') : '')
+      + (on(shape?.startupNote) ? stack(help(text('60%')), true) : ''), button(t('settings:shared.saveSettings'))) : '')
+    + (storage ? backgroundTasks + section(t('settings:diskUsage.title'), facts([t('settings:shared.dataDirectory'), t('settings:diskUsage.disk')])
       + (storageRows ? Array.from({ length: storageRows }, () => controlRow(text('6em'), '', text('4em'))).join('') : stack(help(t('settings:diskUsage.emptyHelp')), true))
       + (storageNotes ? stack(help(text('80%')).repeat(storageNotes), true) : ''),
-    button(t('settings:diskUsage.changeLocation'), 'secondary') + button(storageRows ? t('settings:diskUsage.measureAgain') : t('settings:diskUsage.measure')))
-    + (reporting || sharing ? section(t('settings:dataSharing.title'), reporting + sharing) : '')
+    (on(shape?.relocate) ? button(t('settings:diskUsage.changeLocation'), 'secondary') : '') + button(storageRows ? t('settings:diskUsage.measureAgain') : t('settings:diskUsage.measure'))) : '')
     + section(t('settings:runtimeInfo.title'), facts(runtime.length ? runtime : RUNTIME_FACTS))
-    + `<section aria-label="${t('settings:tour.guidedTour')}" class="w-full"><div class="flex w-full flex-col rounded-2xl bg-background-secondary-default pl-3">${controlRow(t('settings:tour.guidedTour'), t('settings:tour.reopenDescription'), button(t('settings:tour.reopen'), 'secondary'))}</div></section>`
-    + (given(shape?.uninstall) ? section(t('settings:uninstall.title'), (on(shape?.uninstallHelp) ? stack(help(t('settings:uninstall.help'))) : '')
-      + row(t('settings:uninstall.full'), t('settings:uninstall.fullHelp')) + stack(summary(t('settings:shared.dataDirectory')), true), button(t('settings:uninstall.title')), { status: text('16em') }) : '');
+    + `<section aria-label="${t('settings:tour.guidedTour')}" class="w-full"><div class="flex w-full flex-col rounded-2xl bg-background-secondary-default pl-3">${controlRow(t('settings:tour.guidedTour'), t('settings:tour.reopenDescription'), button(t('settings:tour.reopen'), 'secondary'))}</div></section>`;
+  const backupCards = ledgerBackupsSkeleton() + section(t('settings:retention.title'),
+    row(t('settings:retention.backups'), t('settings:retention.backupsHelp'), 'ui-configuration-skeleton-select')
+    + row(t('settings:retention.logs'), t('settings:retention.logsHelp'), 'ui-configuration-skeleton-select'));
+  const groups: [string, string][] = [
+    [t('settings:maintenanceGroups.updates'), updates],
+    [t('settings:maintenanceGroups.runtime'), runtimeCards],
+    ...(storage ? [[t('settings:maintenanceGroups.backups'), backupCards] as [string, string]] : []),
+    [t('settings:maintenanceGroups.privacy'),
+      (reporting ? section(t('settings:dataSharing.diagnosticsTitle'), reporting) : '')
+      + section(t('settings:dataSharing.communityTitle'), sharing)],
+  ];
+  const uninstall = on(shape?.uninstall) ? section(t('settings:uninstall.title'), on(shape?.uninstallHelp)
+    ? stack(help(t('settings:uninstall.help')))
+      + stack(summary(t('settings:shared.dataDirectory')), true) : stack(help(text('60%'))),
+    on(shape?.uninstallHelp) ? button(t('settings:uninstall.title')) : '') : '';
+  const labels = groups.map(([label]) => label);
+  if (uninstall) labels.push(t('settings:uninstall.title'));
+  return `<div class="flex min-w-0 flex-col gap-5">${configurationContentsSkeleton(labels)}
+    <div class="flex min-w-0 flex-col gap-8">${groups.map(([label, cards]) => `<div class="flex min-w-0 flex-col gap-3">
+      <h3 class="px-3 text-title-3-medium text-text-primary">${label}</h3>
+      <div class="flex min-w-0 flex-col gap-6">${cards}</div>
+    </div>`).join('')}${uninstall}</div>
+  </div>`;
 };
+
+export function aiConnectionsSkeleton(): string {
+  const api = ['Claude', 'OpenAI', 'DeepSeek', 'OpenCode'].map(label => section(label,
+    (label === 'OpenAI' ? `<div class="mt-3">${block('12em', '36px')}</div>` : '') +
+    stack(help(text('12em')) + selectField(t('settings:aiLibrary.endpointMode'))
+      + inputField('API Key') + selectField(t('settings:aiLibrary.model'))),
+    button(t('settings:aiLibrary.verify'), 'secondary', 'small') + button(t('settings:shared.saveSettings'), 'primary', 'small'),
+    { mark: true }));
+  const prompts = t('settings:aiLibrary.prompts.title');
+  const usage = t('settings:aiLibrary.usage.title');
+  return `<div class="@container flex min-w-0 flex-col gap-5">
+    <div class="flex min-w-0 flex-col gap-5">
+      ${configurationContentsSkeleton([t('settings:aiLibrary.servicesTitle'), prompts, usage])}
+      <div class="flex min-w-0 flex-col gap-8">
+        <div class="flex min-w-0 flex-col gap-5">${api.join('')}</div>
+        ${section(prompts,
+          stack(selectField(t('settings:aiLibrary.prompts.scope')))
+          + stack(selectField(t('catalog:aiLibrary.provider')) + selectField(t('settings:aiLibrary.model')) + selectField(t('settings:aiLibrary.effort')))
+          + stack(help(text('16em')) + block('100%', '168px')),
+          button(t('settings:shared.saveSettings'), 'primary', 'small'))}
+        ${section(usage, stack(help(text('16em'))))}
+      </div>
+    </div>
+  </div>`;
+}
 
 /** 各分区复用正式表单的 Section、Stack 与 SettingsRow 几何。 */
 export function configurationContentSkeleton(chosen: string): string {
   switch (sectionId(chosen)) {
     case 'diagnostics': return diagnosticsSkeleton();
     case 'subscriptions': return subscriptions();
+    case 'ai': return aiConnectionsSkeleton();
     case 'downloads': return downloads();
     case 'network': return network();
     case 'maintenance': return maintenance();
@@ -397,6 +516,9 @@ export function configurationContentSkeleton(chosen: string): string {
 export function configurationSkeleton(chosen = 'library'): string {
   const titles = normalizeNavigationOrder('configuration', appSettingsStore().value.navigationOrders.configuration)
     .map(key => NAVIGATION_GROUPS.configuration.items.find(([id]) => id === key)![1]);
-  const nav = `<div class="ui-board-local-nav" data-section-nav data-section-items>${titles.map(title => `<button type="button" tabindex="-1" aria-selected="${title === sectionTitle(chosen)}">${title}</button>`).join('')}</div>`;
-  return `<div class="peach-react"><div class="ui-configpage">${nav}<div class="flex min-w-0 flex-col gap-6">${configurationContentSkeleton(chosen)}</div></div></div>`;
+  const title = sectionTitle(chosen);
+  const nav = `<div class="ui-board-local-nav" data-section-nav data-section-items>${titles.map(label => `<button type="button" tabindex="-1" aria-selected="${label === title}">${esc(label)}</button>`).join('')}</div>`;
+  const description = t('settings:' + configurationDescriptionKey(sectionId(chosen) || 'library'));
+  const heading = `<header class="flex min-w-0 flex-col gap-1"><h2 class="text-title-2-medium text-text-primary">${esc(title)}</h2>${help(esc(description))}</header>`;
+  return `<div class="peach-react"><div class="ui-configpage">${nav}<div class="flex min-w-0 flex-col gap-6">${heading}${configurationContentSkeleton(chosen)}</div></div></div>`;
 }

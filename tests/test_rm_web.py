@@ -11,7 +11,7 @@ import time
 import unittest
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -68,6 +68,24 @@ class WebDataTests(unittest.TestCase):
         result = rm_web.dispatch_api_get(self.contract, '/api/facets', {
             **query, 'column_filters': '{"rating":["4"]}'})
         self.assertEqual(set(result['date_values']), {'2012-02-29'})
+
+    def test_catalog_uses_the_same_instant_for_legacy_added_dates_and_zoned_rows(self):
+        legacy = '2026-11-28 16:56:25'
+        instant = datetime.fromisoformat(legacy).astimezone(timezone.utc)
+        earlier = (instant - timedelta(minutes=1)).isoformat(timespec='seconds')
+        with self.contract.write_transaction() as connection:
+            connection.executemany("UPDATE asset SET first_seen=? WHERE id=?", [(legacy, 1), (earlier, 2)])
+        newest = q_items(self.contract, {'sort': 'new'})['items']
+        self.assertEqual([row['id'] for row in newest], [1, 2])
+        self.assertEqual(newest[0]['first_seen'], instant.strftime('%Y-%m-%dT%H:%M:%SZ'))
+        self.assertEqual(newest[1]['first_seen'], earlier)
+        timestamp = int(instant.timestamp())
+        selected = json.dumps({'new': {'range': {'min': timestamp, 'max': timestamp + 1}}})
+        self.assertEqual(q_items(self.contract, {'column_filters': selected})['total'], 1)
+        facets = rm_web.dispatch_api_get(self.contract, '/api/facets', {'column': 'new'})
+        self.assertEqual(set(facets['date_values']), {timestamp - 60, timestamp})
+        with self.contract.read_connection() as connection:
+            self.assertEqual(connection.execute('SELECT first_seen FROM asset WHERE id=1').fetchone()[0], legacy)
 
     def test_queue_facets_intersect_columns_and_count_each_row_once(self):
         from peach.table_filters import filter_rows
@@ -211,6 +229,29 @@ class WebDataTests(unittest.TestCase):
                 connection.execute('UPDATE asset SET release_date=? WHERE id=1', (date,))
             self.assertIn(1, [r['id'] for r in q_items(self.contract, {'year':'none'})['items']])
             self.assertEqual(q_items(self.contract, {'year':'2026'})['total'], 0)
+
+    def test_assistant_search_matches_any_value_per_group_and_intersects_groups(self):
+        with self.contract.write_transaction() as connection:
+            connection.execute("UPDATE asset SET name='QX.mp4',release_date='2024-03-05',play_count=1 WHERE id=1")
+            connection.execute("UPDATE asset SET name='WZ.mp4',release_date='2023-01-01',play_count=0 WHERE id=2")
+            connection.executemany(
+                "INSERT INTO asset_content_translation(asset_id,language,title,summary,source_digest,provider,model,quality) "
+                "VALUES(?,?,?,'','fixture','fixture','fixture','human')", [(1, 'en', 'One'), (2, 'zh-CN', 'Two')],
+            )
+
+        def matches(**filters):
+            return {row['id'] for row in q_items(self.contract, filters)['items']}
+
+        self.assertEqual(matches(q='QX'), {1})
+        self.assertEqual(matches(q_any='QX,WZ', state_any='fresh,played', year='2023,2024'), {1, 2})
+        self.assertEqual(matches(q_any='QX,WZ', table_q='QX'), matches(q='QX'))
+        self.assertEqual(matches(q='QX', table_q='WZ'), set())
+        self.assertEqual(matches(q_any='QX,WZ', performer_any='Missing,Canonical Alice',
+                                 studio_any='Canonical Studio,Missing'), {1})
+        self.assertEqual(matches(q_any='QX,WZ', translation_missing_any='en,zh-CN'), {1, 2})
+        self.assertEqual(matches(q_any='QX,WZ', translation_missing='en'), {2})
+        self.assertEqual(matches(q_any='QX,WZ', tag='足交,竖屏'), set())
+        self.assertEqual(matches(year='2023,2024', column_filters='{"release":{"range":{"min":"2024-03-05"}}}'), {1})
 
     def test_series_index_search_and_pagination_preserve_canonical_identity(self):
         self.assertEqual(rm_web.q_index(self.contract, 'series')['items'], [])
@@ -603,6 +644,54 @@ class WebDataTests(unittest.TestCase):
         self.assertEqual(next(row["n"] for row in index["items"] if row["k"] == "Canonical Alice"), 2)
         self.assertEqual([(row["k"], row["n"]) for row in facets["tagperformers"]], [("Canonical Alice", 2)])
 
+    def test_stats_coverage_pages_partition_the_inventory_by_its_counting_rules(self):
+        with self.contract.write_transaction() as con:
+            con.execute("UPDATE asset SET snapshot_path='recorded.jpg' WHERE id=2")
+            con.executemany(
+                "INSERT INTO asset(id,location,path,name,medium,disposal,code) VALUES(?,'local',?,?,'video',?,?)",
+                [(4, "four.mp4", "four.mp4", "trash", "ABC-001"),
+                 (5, "five.mp4", "five.mp4", "vanished", None),
+                 (6, "six-trailer.mp4", "six-trailer.mp4", None, None)])
+        with mock.patch.object(web_stats, "_storage_volumes", return_value=[]):
+            counts = rm_web.dispatch_api_get(self.contract, "/api/stats", {})["attribution"]
+        # 回收站里的 4 号和首页一样不算：消失的 5 号、预告片 6 号也不算。
+        self.assertEqual(counts["videos"], 2)
+        catalog = next(row for row in q_items(self.contract, {})["items"] if row["id"] == 1)
+        rows = web_stats.q_stats_items(self.contract, {"field": "creator", "state": "present"})["items"]
+        shown = next(row for row in rows if row["id"] == 1)
+        self.assertEqual([person["id"] for person in shown["performer_entities"]], [11])
+        self.assertEqual(shown["creator_entity"]["id"], 12)
+        for key in ("has_cover", "cover_key", "has_thumb", "is_jav", "creator_entity", "performer_entities",
+                    "performer_total", "width", "height", "studio", "watch_later", "tags"):
+            self.assertEqual(shown[key], catalog[key], key)
+        self.assertFalse({"path", "file_path", "snapshot_path"} & shown.keys())
+        expected = {"thumb": {2}, "code": {1}, "studio": {1, 2}, "creator": {1, 2}, "duration": {1, 2}}
+        for field, present in expected.items():
+            self.assertEqual(len(present), counts[field])
+            for state, ids in (("present", present), ("missing", {1, 2} - present)):
+                with self.subTest(field=field, state=state):
+                    args = {"field": field, "state": state, "limit": "1"}
+                    pages = [rm_web.dispatch_api_get(self.contract, "/api/stats/items", {**args, "page": str(page)})
+                             for page in range(1, len(ids) + 1)]
+                    self.assertEqual([p["total"] for p in pages], [len(ids)] * len(ids))
+                    self.assertEqual([p["items"][0]["id"] for p in pages], sorted(ids, reverse=True))
+                    self.assertEqual([len(p["items"]) for p in pages], [1] * len(ids))
+        with self.contract.write_transaction() as con:
+            con.execute("UPDATE asset SET catalog_title='Zebra' WHERE id=1")
+            con.execute("UPDATE asset SET catalog_title='Alpha' WHERE id=2")
+        for direction, ids in [("asc", [2, 1]), ("desc", [1, 2])]:
+            pages = [rm_web.dispatch_api_get(self.contract, "/api/stats/items",
+                     {"field": "creator", "sort": "title", "dir": direction, "page": str(page), "limit": "1"})
+                     for page in (1, 2)]
+            self.assertEqual([p["items"][0]["id"] for p in pages], ids)
+        found = rm_web.dispatch_api_get(self.contract, "/api/stats/items", {"field": "creator", "q": "lph"})
+        self.assertEqual((found["total"], found["items"][0]["id"]), (1, 2))
+        last = rm_web.dispatch_api_get(self.contract, "/api/stats/items",
+                                       {"field": "thumb", "state": "missing", "limit": "1", "page": "99"})
+        self.assertEqual((last["page"], last["items"][0]["id"]), (1, 1))
+        with self.assertRaises(ValueError):
+            rm_web.dispatch_api_get(self.contract, "/api/stats/items", {"field": "path"})
+
     def test_starting_playback_keeps_inventory_and_storage_aggregates_and_refreshes_watched_state(self):
         from peach import web_activity, web_folders
         with mock.patch.object(web_stats, '_storage_volumes', return_value=[]), \
@@ -744,6 +833,24 @@ class WebDataTests(unittest.TestCase):
         self.assertNotIn("path", result["items"][0])
         self.assertNotIn("snapshot_path", result["items"][0])
 
+    def test_item_detail_selects_network_players_for_strm_and_direct_smb(self):
+        from peach import media_configuration, media_identity, settings_file, smb_media
+
+        root = Path(self.db_path).parent
+        config = settings_file.PeachConfig(root, root / "config.toml", present=True, locations={})
+        sources = media_configuration.prepare_sources(
+            [dict(location="local", path="smb://nas/share/Movies", library="Movies", cost="free")],
+            windows=True, config=config)
+        config = media_identity.configure_sources(config, sources, windows=True)
+        with mock.patch.object(settings_file, "active", return_value=config), \
+                mock.patch.object(smb_media, "connection_for", side_effect=AssertionError("unneeded SMB connection")):
+            for path, expected in (("C:/Local/video.mp4", False), ("C:/Local/video.strm", True),
+                                   (sources[0]["root"] + "/video.mp4", True)):
+                with self.subTest(path=path):
+                    with self.contract.write_transaction() as connection:
+                        connection.execute("UPDATE asset SET path=? WHERE id=1", (path,))
+                    self.assertEqual(rm_web.q_item(self.contract, 1)["network_playback_only"], expected)
+
     def test_item_detail_marks_javinizer_and_fc2_official_tags(self):
         con = sqlite3.connect(self.db_path)
         con.executemany(
@@ -838,6 +945,52 @@ class WebDataTests(unittest.TestCase):
             {"k": "4K", "n": 0}, {"k": "2K", "n": 1}, {"k": "1080P", "n": 1},
             {"k": "720P", "n": 0}, {"k": "low", "n": 0, "label_code": "taste.qualityBand.low"}])
 
+    def test_stats_count_the_same_works_as_the_home_page(self):
+        """回收站里的、媒体库目录外的不进库存与「看过」；回收站自己照数，播放时长仍是全部记录。"""
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("UPDATE asset SET play_count=2,play_seconds=50,feedback='seen' WHERE id IN (1,2)")
+            connection.execute("UPDATE asset SET disposal='trash' WHERE id=2")
+            connection.execute("INSERT INTO asset(id,location,path,name,medium,size,play_count,feedback) "
+                               "VALUES(4,'local',?,'outside.mp4','video',7,1,'dislike')",
+                               (r"S:\\Elsewhere\\outside.mp4",))
+            connection.commit()
+        roots = ("(a.location<>'local' OR a.path LIKE ?)", [r"R:\\Media\\%"])
+        with mock.patch.object(web_stats, "catalog_root_predicate", return_value=roots), \
+                mock.patch.object(web_catalog, "catalog_root_predicate", return_value=roots):
+            stats = rm_web.q_stats(self.contract)
+            listed = web_stats.q_stats_items(self.contract, {"field": "code", "state": "missing"})
+            home = rm_web.q_facets(self.contract)["stats"]["total"]
+
+        self.assertEqual(stats["attribution"]["videos"], 1)
+        self.assertEqual(sum(row["videos"] for row in stats["by_loc"]), 1)
+        self.assertEqual(sum(row["n"] for row in stats["by_length"]), 1)
+        self.assertEqual(listed["total"], 0)
+        consumption = stats["consumption"]
+        self.assertEqual((consumption["played"], consumption["seen"], consumption["dislike"]), (1, 1, 0))
+        self.assertEqual(stats["replays"], [{"k": 2, "n": 1}])
+        self.assertEqual(consumption["trash"], 1)
+        self.assertEqual(consumption["play_seconds"], 100)
+        self.assertEqual(stats["attribution"]["videos"], home)
+
+    def test_stats_counts_open_the_same_works_on_the_home_page(self):
+        """统计页点「看过」「喜欢」「不喜欢」「看过了」去首页 `?state=`，首页列出的部数就是读数；
+        内容标签覆盖的清单与覆盖率同一判据。"""
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("UPDATE asset SET play_count=1,feedback='seen' WHERE id=1")
+            connection.execute("UPDATE asset SET feedback='dislike' WHERE id=2")
+            connection.execute("INSERT INTO asset_preference(profile_id,asset_id,liked,reason,updated_at) "
+                               "VALUES('local-default',2,1,'','2026-09-22')")
+            connection.commit()
+        stats = rm_web.q_stats(self.contract)
+        consumption = stats["consumption"]
+        for state, key in (("played", "library_played"), ("liked", "liked"),
+                           ("dislike", "dislike"), ("seen", "seen")):
+            with self.subTest(state=state):
+                self.assertEqual(q_items(self.contract, {"state": state})["total"], consumption[key])
+                self.assertEqual(consumption[key], 1)
+        tagged = web_stats.q_stats_items(self.contract, {"field": "tags", "state": "present"})
+        self.assertEqual((tagged["total"], stats["attribution"]["tags"]), (stats["tag_cov"], stats["tag_cov"]))
+
     def test_stats_play_activity_and_replays_count_each_work_once(self):
         """在线追更那条关联的馆藏视频自己播过，就只按馆藏那一次算；没关联的照常算。"""
         late_monday = datetime(2026, 9, 21, 23, 30).timestamp()
@@ -867,6 +1020,15 @@ class WebDataTests(unittest.TestCase):
         self.assertEqual(stats["consumption"]["played"], 3)
         self.assertEqual(stats["consumption"]["liked"], 1)
         self.assertEqual(stats["replays"], [{"k": 1, "n": 2}, {"k": 3, "n": 1}])
+        by_identity = {(row["kind"], row["id"]): row for row in stats["recent"]}
+        library, online = by_identity["library", 1], by_identity["online", 1]
+        self.assertEqual([ref["id"] for ref in library["performer_entities"]], [11])
+        self.assertNotIn("snapshot_path", library)
+        self.assertNotIn("path", library)
+        self.assertEqual(online["follow_item_id"], 1)
+        self.assertEqual(online["author_key"], "name:source")
+        self.assertIsNone(online["creator_entity"])
+        self.assertNotIn("performer_entities", online)
         activity = stats["play_activity"]
         self.assertRegex(activity["timezone"], r"^UTC[+-]\d{2}:\d{2}$")
         self.assertEqual(activity["days"], [
@@ -1580,14 +1742,20 @@ class WebDataTests(unittest.TestCase):
         """
         con = sqlite3.connect(self.db_path)
         con.execute("UPDATE asset SET disposal='trash' WHERE id IN (2,3)")
+        con.execute("UPDATE asset SET location='mounted' WHERE id=3")
         con.commit()
         con.close()
         trash = rm_web.q_items(self.contract, {"state": "trash", "limit": "10"})
         self.assertEqual(trash["total"], 2)
         self.assertEqual(trash["bytes"], 210, "回收站里是 200 和 10 两条")
+        mounted = rm_web.q_items(self.contract, {"state": "trash", "loc": "mounted", "limit": "10"})
+        self.assertEqual([item["id"] for item in mounted["items"]], [3])
         live = rm_web.q_items(self.contract, {"limit": "10"})
         self.assertEqual(live["total"], 1)
         self.assertEqual(live["bytes"], 100, "体积口径必须跟着同一条筛选走")
+        rm_web.w_batch(self.contract, {"ids": [3], "operation": "restore"})
+        trash = rm_web.q_items(self.contract, {"state": "trash", "limit": "10"})
+        self.assertEqual([item["id"] for item in trash["items"]], [2])
 
     def test_vanished_rows_stay_out_of_lists_search_stats_and_feed_landing(self):
         """标「已消失」的行文件不在盘上：列表、搜索、补全、统计与 Feed 落地都不认它。"""
@@ -1924,14 +2092,16 @@ class WebDataTests(unittest.TestCase):
             "/api/scraping/check-all",
             "/api/items", "/api/item", "/api/entity", "/api/entity-merge", "/api/entity/shapes", "/api/entity/latest", "/api/photos", "/api/photo-set",
             "/api/index", "/api/parts", "/api/editions", "/api/duplicates", "/api/quality-goals",
-            "/api/stats", "/api/tops", "/api/ads", "/api/related", "/api/facets",
+            "/api/catalog-membership/videos",
+            "/api/stats", "/api/stats/items", "/api/tops", "/api/ads", "/api/related", "/api/facets",
             "/api/suggest",
             "/api/search-history", "/api/search/recommendations", "/api/review", "/api/review/auto-landings",
             "/api/playlists", "/api/playlist",
             "/api/post-setup-tutorial",
             "/api/tutorial-progress", "/api/performer/delete-candidates", "/api/performer/delete-plan",
             "/api/entity-batch/plan",
-            "/api/library-shortcuts", "/api/folders",
+            "/api/library-shortcuts", "/api/library-shortcuts/queue", "/api/folders",
+            "/api/media-directory", "/api/media-directory/trash",
             "/api/custom-metadata",
             "/api/follow", "/api/follow/credentials", "/api/follow/schedule",
             "/api/follow/check", "/api/follow/resolve", "/api/follow/suggest",
@@ -1940,11 +2110,11 @@ class WebDataTests(unittest.TestCase):
             "/api/follow/tags", "/api/follow/authors",
             "/api/taste", "/api/settings", "/api/links", "/api/organize", "/api/organize/example", "/api/orphan-records",
             "/api/feeds", "/api/feeds/check", "/api/feeds/discoveries", "/api/feeds/lookup",
-            "/api/feeds/schedule",
+            "/api/feeds/schedule", "/api/feeds/suggest",
             "/api/downloads", "/api/resources/search",
             "/api/wants", "/api/wants/magnets",
             "/api/jav/detail", "/api/jav/reviews", "/api/jav/resources", "/api/jav/discoveries", "/api/jav/releases",
-            "/api/jav/discoveries/metadata",
+            "/api/jav/discoveries/metadata", "/api/jav/catalog",
             "/api/result-updates",
             "/api/taste/signals",
         })
@@ -1959,9 +2129,10 @@ class WebDataTests(unittest.TestCase):
             "/api/activity", "/api/play", "/api/feedback", "/api/watch-later",
             "/api/playlist",
             "/api/tutorial-progress", "/api/performer/delete", "/api/entity-batch",
-            "/api/library-shortcuts", "/api/folders/preview", "/api/folders/rule",
+            "/api/library-shortcuts", "/api/folders/preview", "/api/folders/rule", "/api/media-directory",
             "/api/custom-metadata",
             "/api/preference", "/api/quality-goal", "/api/item-tag", "/api/item-edit", "/api/batch",
+            "/api/catalog-membership", "/api/catalog-membership/preview",
             "/api/ads/dispose-all", "/api/ads/restore-all", "/api/search-history", "/api/trash/empty",
             "/api/review/decision", "/api/review/genre", "/api/review/auto-landings/revert",
             "/api/purge-missing", "/api/orphan-records/attach",
@@ -2716,6 +2887,13 @@ class WebDataTests(unittest.TestCase):
         self.assertEqual(queue["items"][0]["library_id"], "lib-a")
         self.assertNotIn("path", queue["items"][0])
         self.assertFalse(queue["has_more"])
+        with mock.patch.object(web_stats.settings_file, "active", return_value=object()), \
+                mock.patch("peach.media_identity.ownership", return_value={"library_id": "lib-a"}):
+            name = queue["items"][0]["name"]
+            hit = rm_web.q_quality_goals(self.contract, {"limit": "20", "q": f"  {name[:3].upper()}  "})
+            miss = rm_web.q_quality_goals(self.contract, {"limit": "20", "q": "不存在的番号"})
+        self.assertEqual([item["id"] for item in hit["items"]], [1])
+        self.assertEqual((miss["total"], miss["items"]), (0, []))
         rm_web.w_batch(self.contract, {"ids": [1, 2], "operation": "dispose"})
         self.assertEqual(self.row(1)["disposal"], "trash")
         with self.assertRaises(ValueError):
@@ -4283,6 +4461,20 @@ class DuplicateDetectionTests(unittest.TestCase):
 
     def groups(self):
         return rm_web.q_duplicates(self.contract, {"limit": "50"})
+
+    def test_duplicate_groups_can_be_found_by_code_or_file_name(self):
+        self.add("ABW-232", 7200, 5_000_000_000)
+        self.add("ABW-232", 7200, 3_000_000_000)
+        self.add("SSIS-950", 7200, 5_000_000_000, name="first.mp4")
+        self.add("SSIS-950", 7200, 3_000_000_000, name="Second Copy.mp4")
+        by_code = rm_web.q_duplicates(self.contract, {"limit": "50", "q": " abw-2 "})
+        self.assertEqual(by_code["total"], 1)
+        self.assertEqual({item["code"] for item in by_code["groups"][0]["files"]}, {"ABW-232"})
+        by_name = rm_web.q_duplicates(self.contract, {"limit": "50", "q": "second copy"})
+        self.assertEqual({item["code"] for item in by_name["groups"][0]["files"]}, {"SSIS-950"})
+        self.assertEqual(len(by_name["groups"][0]["files"]), 2)
+        self.assertEqual(rm_web.q_duplicates(self.contract, {"limit": "50", "q": "没有这一部"})["total"], 0)
+        self.assertEqual(self.groups()["total"], 2)
 
     def test_same_duration_rips_are_a_duplicate_cluster(self):
         self.add("ABW-232", 7200, 5_000_000_000)

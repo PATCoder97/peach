@@ -1,5 +1,5 @@
-/* 管理区页头的视图模型与启动骨架（`src/manage-header.ts`）：标题取哪个名字、哪几页画面包屑、
- * 窄屏标题收档的判据，以及骨架转义。岛怎么接手由 `react/manage-header.test.tsx` 测。 */
+/* 管理区页头的视图模型与启动骨架（`src/manage-header.ts`）：标题、面包屑和骨架转义。
+ * 岛怎么接手由 `react/manage-header.test.tsx` 测。 */
 import { describe, expect, it } from 'vitest';
 
 import { manageHeaderSkeletonHtml, manageHeaderView, type ManageEntry, type ManageHeaderProps } from '../src/manage-header';
@@ -15,7 +15,7 @@ const props = (section: string, path: string, patch: Partial<ManageHeaderProps> 
 
 describe('页头判据', () => {
   it('诊断分区共用配置页标题', () => {
-    expect(manageHeaderView(props('configuration', '/settings/diagnostics'))).toMatchObject({ title: 'Peach 配置', compact: true });
+    expect(manageHeaderView(props('configuration', '/settings/diagnostics'))).toMatchObject({ title: 'Peach 配置' });
   });
   it('不在管理区时整块不画', () => {
     expect(manageHeaderView(props('', '/'))).toBeNull();
@@ -38,24 +38,17 @@ describe('页头判据', () => {
     node.innerHTML = manageHeaderSkeletonHtml(props('configuration', '/settings/maintenance/repairs'));
     expect(node.querySelector('[data-manage-crumb] a')!.getAttribute('href')).toBe('/settings/maintenance');
   });
-
-  it('窄屏标题收一档的只有数据管理 hub、来源和凭证与配置', () => {
-    const compact = (section: string, path: string) => manageHeaderView(props(section, path))!.compact;
-    expect([compact('cleanup', '/data-cleanup'), compact('cleanup', '/sources'), compact('configuration', '/settings/library')])
-      .toEqual([true, true, true]);
-    expect([compact('cleanup', '/junk-files'), compact('cleanup', '/duplicates'), compact('stats', '/stats')])
-      .toEqual([false, false, false]);
-  });
-
 });
 
 describe('启动骨架', () => {
   it('管理导航、面包屑和页面标题按层级排列', () => {
     const node = document.createElement('div');
     node.innerHTML = manageHeaderSkeletonHtml(props('cleanup', '/review'));
-    expect([...node.children].map(child => child.tagName)).toEqual(['NAV', 'NAV', 'H2']);
+    expect([...node.children].map(child => child.tagName)).toEqual(['NAV', 'DIV', 'H2']);
     expect(node.firstElementChild?.hasAttribute('data-manage-bar')).toBe(true);
+    /* 面包屑外层是岛的挂载格，里面才是 Board Breadcrumb 的导航地标。 */
     expect(node.children[1]?.hasAttribute('data-manage-crumb')).toBe(true);
+    expect(node.children[1]?.firstElementChild?.tagName).toBe('NAV');
   });
   it('管理条标出当前项，回收站页头止于标题', () => {
     const node = document.createElement('div');

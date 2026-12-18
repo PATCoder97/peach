@@ -1,9 +1,9 @@
 /* 本地与在线详情共用标签外观与选择器。详情侧栏只读，增删在编辑框里做（`editable`）；
    标签本身的改名、合并在标签管理页。 */
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { RiArrowDownSLine, RiArrowUpSLine } from '@remixicon/react';
-import { spinnerHtml, wireAnchoredMenu } from '@peach/legacy/ui';
+import { MenuChevron } from './menu-chevron';
+import { wireAnchoredMenu } from '@peach/legacy/ui';
 import { Button } from '@/components/base/buttons/button';
 import { foldName, icon } from '@peach/legacy/core';
 import { apiGet } from '../../api';
@@ -14,6 +14,7 @@ import { Note } from './note';
 import { useOverlayScrollbar } from './overlay-scrollbar';
 import { busyProps } from '../settings/use-action';
 import { t } from '../../i18n';
+import { ActionSpinner } from './action-spinner';
 
 const Glyph = ({ name }: { name: string }) => <span className="contents" dangerouslySetInnerHTML={{ __html: icon(name) }} />;
 /* 标签多时先露前面一截：在线来源一帖常挂上百个标签，全摊开会把侧栏推成一整屏胶囊。来源分类排在
@@ -24,13 +25,11 @@ interface DetailTagsProps {
   tags: DetailTag[]; candidates: readonly TagCount[]; scope?: TagScope; id?: string; adding?: boolean;
   /** 编辑框里传 true：每枚带移除键，行尾有「+」。侧栏不传，只能点开标签。 */
   editable?: boolean;
-  /** 排在这一行最后的控件（关注详情的「编辑标签／完成」），与「还有 N 个」「+」同一行。 */
-  trailing?: ReactNode;
   label(tag: string): string; onOpen?(tag: string): void; onAdd?(tag: string): void; onRemove?(tag: DetailTag): void;
   busyAttrs?(tag: string): { 'aria-busy'?: boolean; 'aria-disabled'?: boolean };
 }
 
-export function DetailTags({ tags, candidates, scope = 'local', id, adding, editable = false, trailing, label, onOpen, onAdd, onRemove, busyAttrs }: DetailTagsProps) {
+export function DetailTags({ tags, candidates, scope = 'local', id, adding, editable = false, label, onOpen, onAdd, onRemove, busyAttrs }: DetailTagsProps) {
   const [asked, setAsked] = useState(false);
   const inventory = useQuery({ queryKey:['tag-management', scope],
     queryFn:({ signal }) => apiGet<{ items:ManagedTag[] }>(`/api/tag-management${scope === 'online' ? '?scope=online' : ''}`, signal),
@@ -53,11 +52,10 @@ export function DetailTags({ tags, candidates, scope = 'local', id, adding, edit
           {...busyAttrs?.(tag.k)} onClick={() => onRemove?.(tag)}><Glyph name="x" /></button> : null}
       </span>)}
       {long ? <Button variant="secondary" size="small" data-tags-more="" aria-expanded={open}
-        trailingIcon={open ? RiArrowUpSLine : RiArrowDownSLine} onClick={() => setOpen(!open)}>
+        trailingIcon={MenuChevron} onClick={() => setOpen(!open)}>
         {open ? t('shell:shared.collapse') : t('shell:detailTags.moreCount', { count: tags.length - shown.length })}</Button> : null}
       {editable ? <TagPicker tags={tags} candidates={options} label={label} onAdd={add} adding={adding} scope={scope}
         onOpen={() => setAsked(true)} loading={inventory.isFetching} /> : null}
-      {trailing}
     </div>
     {inventory.isError ? <Note tone="error" action={<Button variant="secondary" onClick={() => void inventory.refetch()}>{t('shell:shared.retryNow')}</Button>}>{t('shell:detailTags.optionsLoadFailed')}</Note> : null}
   </>;
@@ -76,6 +74,8 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
   const [query, setQuery] = useState('');
   const [term, setTerm] = useState('');
   const [active, setActive] = useState(-1);
+  const listId = useId();
+  const optionId = (index: number) => `${listId}-${index}`;
   const latest = useRef({ adding, query, tags, onOpen });
   latest.current = { adding, query, tags, onOpen };
   const floating = useRef<ReturnType<typeof wireAnchoredMenu> | null>(null);
@@ -87,7 +87,7 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
     const [button, menu] = [plus.current, picker.current];
     if (!button || !menu) return undefined;
     if ('showPopover' in menu) menu.setAttribute('popover', 'manual');
-    const control = wireAnchoredMenu(button.parentElement!, button, menu);
+    const control = wireAnchoredMenu(button.parentElement!, button, menu, { fitVisualViewport: true });
     floating.current = control;
     const opened = () => {
       const current = latest.current;
@@ -113,6 +113,7 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
   const options = [...sections.recent, ...sections.results, ...(sections.create ? [{ k: sections.create, n: -1 }] : [])];
   const pick = (tag: TagCount, selected: boolean) => {
     close();
+    plus.current?.focus({ preventScroll: true });
     if (!selected) onAdd(tag.k);
   };
   const keydown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -122,7 +123,9 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!options.length) return;
-      const next = (active + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const start = active < 0 ? (step > 0 ? -1 : 0) : active;
+      const next = (start + step + options.length) % options.length;
       setActive(next);
       picker.current?.querySelectorAll('[data-pick]')[next]?.scrollIntoView({ block: 'nearest' });
       return;
@@ -130,8 +133,8 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
     if (event.key === 'Enter') {
       event.preventDefault();
       const chosen = active >= 0 ? options[active] : null;
-      if (chosen) pick(chosen, chosen.n !== -1 && tags.some(tag => tag.k === chosen.k));
-      else if (query.trim()) { close(); onAdd(query.trim()) }
+      const value = chosen || (query.trim() ? { k: query.trim(), n: 0 } : null);
+      if (value) pick(value, tags.some(tag => foldName(tag.k) === foldName(value.k)));
     }
   };
   let index = -1;
@@ -143,9 +146,10 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
     const color = category === 'unknown' ? 'r34-unknown'
       : scope === 'online' && ['general', 'artist', 'character', 'copyright', 'metadata'].includes(category) ? `r34-${category}` : category;
     return (
-      <button key={`${at}:${tag.k}`} type="button" data-pick={tag.k} data-active={at === active ? '' : undefined}
+      <button key={`${at}:${tag.k}`} type="button" role="option" tabIndex={-1} id={optionId(at)}
+        data-pick={tag.k} data-active={at === active ? '' : undefined}
         data-tag-cat={color}
-        aria-pressed={selected} onClick={() => pick(tag, selected)}>
+        aria-selected={selected} onClick={() => pick(tag, selected)}>
         <Glyph name={selected ? 'check' : 'tags'} /><span data-pick-name="">{label(tag.k)}</span>
         <span data-pick-count="">{(tag.n || 0).toLocaleString()}</span>
       </button>
@@ -157,27 +161,32 @@ function TagPicker({ tags, candidates, label, onAdd, adding, scope, onOpen, load
         {...busyProps(!!adding)}><Glyph name="plus" /></button>
       <div ref={picker} id="tagPicker" data-tag-picker="" role="dialog" aria-label={t('shell:tagPicker.addTag')} hidden>
         <label data-tag-search="">
-          {loading ? <span className="contents" dangerouslySetInnerHTML={{ __html:spinnerHtml(t('shell:tagPicker.loading')) }} /> : <Glyph name="search" />}
-          <input ref={search} id="tagPickSearch" maxLength={80} placeholder={t('shell:tagPicker.searchPlaceholder')} autoComplete="off" value={query}
+          {loading ? <ActionSpinner label={t('shell:tagPicker.loading')} /> : <Glyph name="search" />}
+          <input ref={search} id="tagPickSearch" role="combobox" aria-label={t('shell:tagPicker.searchPlaceholder')}
+            aria-expanded={open} aria-autocomplete="list" aria-controls={listId}
+            aria-activedescendant={open && options[active] ? optionId(active) : undefined}
+            maxLength={80} placeholder={t('shell:tagPicker.searchPlaceholder')} autoComplete="off" value={query}
             onChange={(event) => { setQuery(event.target.value); setActive(-1); if (!composing.current) setTerm(event.target.value) }}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={(event) => { composing.current = false; setTerm(event.currentTarget.value) }} onKeyDown={keydown} />
         </label>
-        <div data-tag-scroll-frame=""><div ref={body} id="tagPickBody" data-tag-body="">
+        <div data-tag-scroll-frame=""><div ref={body} id={listId} data-tag-body="" role="listbox"
+          aria-multiselectable="true" aria-label={t('shell:tagPicker.addTag')}>
           {open && sections.recent.length ? (
-            <section data-tag-section=""><h4>{t('shell:tagPicker.recent')}</h4><div data-tag-grid="">{sections.recent.map(button)}</div></section>
+            <section data-tag-section="" role="group" aria-label={t('shell:tagPicker.recent')}><h4 aria-hidden="true">{t('shell:tagPicker.recent')}</h4><div data-tag-grid="">{sections.recent.map(button)}</div></section>
           ) : null}
           {open ? (
-            <section data-tag-section="">
-              <h4>{term.trim() ? t('shell:tagPicker.results') : t('shell:tagPicker.allTags')}</h4>
+            <section data-tag-section="" role="group" aria-label={term.trim() ? t('shell:tagPicker.results') : t('shell:tagPicker.allTags')}>
+              <h4 aria-hidden="true">{term.trim() ? t('shell:tagPicker.results') : t('shell:tagPicker.allTags')}</h4>
               <div data-tag-grid="">
                 {sections.results.map(button)}
                 {sections.create ? (() => {
                   index += 1;
                   const at = index;
                   return (
-                    <button key="create" type="button" data-pick={sections.create} data-active={at === active ? '' : undefined}
-                      onClick={() => { close(); onAdd(sections.create) }}>
+                    <button key="create" type="button" role="option" tabIndex={-1} id={optionId(at)} aria-selected={false}
+                      data-pick={sections.create} data-active={at === active ? '' : undefined}
+                      onClick={() => pick({ k: sections.create, n: -1 }, false)}>
                       <Glyph name="plus" /><span data-pick-name="">{t('shell:tagPicker.createNamed', { tag: sections.create })}</span>
                     </button>
                   );

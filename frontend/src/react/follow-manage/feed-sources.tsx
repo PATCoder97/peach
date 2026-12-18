@@ -8,15 +8,17 @@
  * 服务端是唯一真相：开关与移除之后重取这一份，不在前端按响应拼一份新的本地状态。
  *
  * 勾选和关注列表同一套：勾在行首，点一行的空白处也是选这一行，选中了底部浮出批量操作。 */
+import { cx } from '@/utils/cx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   createColumnHelper, createPaginatedRowModel, createSortedRowModel, flexRender, rowPaginationFeature,
-  rowSelectionFeature, rowSortingFeature, columnVisibilityFeature, tableFeatures, useTable,
+  rowSelectionFeature, rowSortingFeature, columnOrderingFeature, columnVisibilityFeature, tableFeatures, useTable,
   type RowSelectionState, type SortingState,
 } from '@tanstack/react-table';
-import { RiCheckboxLine, RiDeleteBinLine, RiExternalLinkLine, RiPauseLine, RiPlayLine, RiRefreshLine, RiRssLine } from '@remixicon/react';
+import { RiExternalLinkLine, RiPauseLine, RiPlayLine, RiRefreshLine } from '@remixicon/react';
+import { DeleteIcon, SelectItemsIcon } from '../components/action-icons';
 
 import { avatarInner } from '@peach/card-art';
 import { mapLimit } from '@peach/legacy/core';
@@ -32,18 +34,19 @@ import {
 import { ChevronSortDown } from '@/components/foundations/icons/chevrons';
 
 import { errorMessage } from '../../api';
-import { skeletonHtml } from '../../ui-kit/skeleton';
+import { feedSourcesSkeleton } from '../../board-skeleton';
 import { DataTableFrame } from '../components/data-table-frame';
 import { useTablePreferences } from '../components/table-column-preferences';
+import { useRememberedPageSize } from '../components/page-size-preferences';
 import { TableColumnControls, TableColumnResizer } from '../components/table-column-controls';
 import { TableSelectionHeader } from '../components/table-selection-header';
 import { DataTableFooter, DataTableSort } from '../components/table-controls';
 import { cardClass } from '../components/card';
-import { EmptyState } from '../components/empty-state';
 import { LEGACY_AVATAR_IMG } from '../components/legacy-avatar';
 import { SiteIcon, SiteLabel } from '../components/source-label';
 import { ColumnFilterAvatar } from '../components/column-filter-avatar';
 import { Note } from '../components/note';
+import { QueryErrorNote } from '../components/query-error-note';
 import type { BulkAction, Receipt } from '../components/bulk-action';
 import { exitPageSelection } from '../components/page-selection';
 import { SelectionDock } from '../components/selection-dock';
@@ -58,37 +61,20 @@ import {
 import { codedText } from '../../core/server-text';
 import { t } from '../../i18n';
 import { useTableFilters } from '../components/use-table-filters';
+import { IndexSearch } from '../index/index-search';
 import { useRowWorkContext, type WorkContextOperation } from '../components/work-context-menu';
+import { FeedPageAlias } from './source-view';
+import { FEED_SOURCE_CARD, FEED_SOURCE_COLUMN_LABELS as COLUMN_LABELS, FEED_SOURCE_COLUMNS, FEED_SOURCE_FOOTER, FEED_SOURCE_TABLE } from './feed-source-layout';
 
 const feedTableFeatures = tableFeatures({
   rowPaginationFeature,
   rowSelectionFeature,
   rowSortingFeature,
   columnVisibilityFeature,
+  columnOrderingFeature,
   sortedRowModel: createSortedRowModel(),
   paginatedRowModel: createPaginatedRowModel(),
 });
-
-const COLUMN_LABELS: Record<string, string> = {
-  select: t('follow:shared.select'),
-  name: t('follow:shared.name'),
-  kind: t('follow:shared.type'),
-  origin: t('follow:followFeed.filterKindSource'),
-  status: t('follow:shared.status'),
-  interval: t('follow:feedSources.colInterval'),
-  fetched: t('follow:feedSources.colLastFetched'),
-  fresh: t('follow:feedSources.colLastAdded'),
-  actions: t('follow:shared.actions'),
-};
-
-const preferenceColumns = Object.entries(COLUMN_LABELS).map(([id, label]) => ({ id, label,
-  /* 来源那一格要放下站标、`video.dmm.co.jp` 与外链图标，160 会把站名压到图标底下。 */
-  width: id === 'select' ? 48 : id === 'name' ? 300 : id === 'actions' ? 208 : id === 'fetched' ? 200
-    : id === 'origin' ? 184 : 160,
-  min: id === 'select' ? 48 : id === 'actions' ? 200 : id === 'name' ? 300 : 112, max: id === 'select' ? 48 : id === 'name' ? 2000 : 800,
-  flex: id === 'name',
-  required: id === 'select' || id === 'name',
-}));
 
 const reload = () => queryClient.invalidateQueries({ queryKey: FEEDS_KEY, exact: true });
 
@@ -125,7 +111,7 @@ function FeedAvatar({ source }: { source: FeedSource }) {
     : null;
   return (
     <span aria-hidden
-      className={`relative inline-grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-media-placeholder text-caption-1-semibold text-text-secondary ${LEGACY_AVATAR_IMG}`}
+      className={cx('relative inline-grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-media-placeholder text-caption-1-semibold text-text-secondary', LEGACY_AVATAR_IMG)}
       dangerouslySetInnerHTML={{ __html: avatarInner(feedName(source), entity, null, 'performer') }} />
   );
 }
@@ -173,8 +159,8 @@ function confirmRemove(sources: FeedSource[], write: () => Promise<unknown>) {
   });
 }
 
-export function FeedSources({ readOnly, toast, onAdd, selection }: {
-  readOnly: boolean; toast: Receipt; onAdd(): void;
+export function FeedSources({ readOnly, toast, selection }: {
+  readOnly: boolean; toast: Receipt;
   selection?: {
     ids: ReadonlySet<number>;
     onChange: Dispatch<SetStateAction<ReadonlySet<number>>>;
@@ -183,16 +169,23 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
 }) {
   const feeds = useQuery({ queryKey: FEEDS_KEY, queryFn: ({ signal }) => fetchFeeds(signal) });
   const action = useAction();
-  const preferences = useTablePreferences('jav-feeds', preferenceColumns);
+  const preferences = useTablePreferences(FEED_SOURCE_TABLE, FEED_SOURCE_COLUMNS);
   const data = feeds.data;
   const sources = useMemo(() => data?.sources ?? [], [data]);
   const [ownSelected, setOwnSelected] = useState<ReadonlySet<number>>(new Set<number>());
   const selected = selection?.ids ?? ownSelected;
   const setSelected = selection?.onChange ?? setOwnSelected;
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useRememberedPageSize(FEED_SOURCE_TABLE);
   const [sorting, setSorting] = useState<SortingState>([]);
-  const filtered = useTableFilters(sources, {
+  /* 名字筛选在本页做：订阅名、站上挂的名字、人物名与来源地址都算，换词回到第 1 页。 */
+  const [query, setQuery] = useState('');
+  const searched = useMemo(() => {
+    const needle = query.toLocaleLowerCase();
+    return needle ? sources.filter(source => [feedName(source), source.name, source.page_name || '', source.entity_name || '', source.url]
+      .join(' ').toLocaleLowerCase().includes(needle)) : sources;
+  }, [sources, query]);
+  const filtered = useTableFilters(searched, {
     name: { values: feedName, option: (name, source) => ({ leading: source && <ColumnFilterAvatar
       person={{ ...source, id: source.entity_id, name }} /> }) },
     kind: { values: source => codedText(source, 'kind_label'), option: (_, source) => ({
@@ -265,6 +258,7 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
 
   /* 列定义只建一次，行里的控件到点击那一刻再从这里取最新的处理器与只读态。 */
   const shared = useMemo(() => sharedEntities(sources), [sources]);
+  const tableTop = useRef<HTMLDivElement>(null);
   const handlers = useRef<RowHandlers>({
     readOnly, shared, busy: null, toggle: () => {}, fetch: () => {}, remove: () => {},
   });
@@ -294,7 +288,7 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
         /* `slot={null}`：表格自带一个叫 selection 的插槽，摆进去的勾不声明归属就会被它
            拦下报错。这一列的勾归 TanStack Table 那份行选择管，不走 Table 自己的选择。 */
         cell: (context) => (
-          <Checkbox slot={null} isSelected={context.row.getIsSelected()}
+          <Checkbox data-table-selection="" slot={null} isSelected={context.row.getIsSelected()}
             onChange={(on) => context.row.toggleSelected(on)}
             aria-label={t('follow:shared.selectNamed', { name: feedName(context.row.original) })} />
         ),
@@ -311,9 +305,7 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
               <FeedAvatar source={context.row.original} />
               {context.getValue()}
               {alias ? (
-                <span className="text-body-2-regular text-text-secondary" title={t('follow:feedSources.aliasTitle', { alias })}>
-                  {alias}
-                </span>
+                <FeedPageAlias name={alias} />
               ) : null}
             </span>
           );
@@ -371,7 +363,7 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
               disabled={handlers.current.readOnly}
               {...busyProps(handlers.current.busy === `check-${context.row.original.id}`)}
               onClick={() => handlers.current.fetch(context.row.original)} />
-            <Button variant="secondary" size="small" iconOnly leadingIcon={RiDeleteBinLine}
+            <Button variant="secondary" size="small" iconOnly leadingIcon={DeleteIcon}
               aria-label={t('follow:shared.removeNamed', { name: feedName(context.row.original) })}
               disabled={handlers.current.readOnly}
               onClick={() => handlers.current.remove(context.row.original)} />
@@ -388,14 +380,16 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
     data: filtered.items,
     columns,
     getRowId: (row) => String(row.id),
-    state: { rowSelection, sorting, pagination: { pageIndex: win.page - 1, pageSize }, columnVisibility: preferences.visibility },
+    state: { rowSelection, sorting, pagination: { pageIndex: win.page - 1, pageSize },
+      columnOrder: preferences.columnOrder, columnVisibility: preferences.visibility },
     onColumnVisibilityChange: preferences.change,
     onSortingChange: (next) => { setSorting(next); setPage(1); },
     enableRowSelection: true,
     onRowSelectionChange: (updater) => {
-      selection?.onActivate();
       const next = typeof updater === 'function' ? updater(rowSelection) : updater;
-      setSelected(new Set(Object.entries(next).filter(([, on]) => on).map(([id]) => Number(id))));
+      const picked = new Set(Object.entries(next).filter(([, on]) => on).map(([id]) => Number(id)));
+      if (picked.size) selection?.onActivate();
+      setSelected(picked);
     },
   });
 
@@ -413,7 +407,7 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
   const menu = useRowWorkContext((key) => sources.find(source => String(source.id) === key), (source) => {
     const operations: WorkContextOperation[] = [
       { id: 'select', label: t(selected.has(source.id) ? 'follow:shared.clearSelection' : 'follow:shared.selectNamed', { name: feedName(source) }),
-        icon: RiCheckboxLine, run: () => toggleRow(source.id) },
+        icon: SelectItemsIcon, run: () => toggleRow(source.id) },
     ];
     if (source.url) operations.unshift({ id: 'open', label: t('follow:sourceView.openSource'), icon: RiExternalLinkLine,
       run: () => { window.open(source.url, '_blank', 'noopener,noreferrer') } });
@@ -422,27 +416,30 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
         disabled: !!action.busy, run: () => handlers.current.fetch(source) },
       { id: 'enabled', label: t(source.enabled ? 'follow:shared.pause' : 'follow:shared.enable'),
         icon: source.enabled ? RiPauseLine : RiPlayLine, disabled: !!action.busy, run: () => handlers.current.toggle(source, !source.enabled) },
-      { id: 'remove', label: t('follow:shared.removeNamed', { name: feedName(source) }), icon: RiDeleteBinLine,
+      { id: 'remove', label: t('follow:shared.removeNamed', { name: feedName(source) }), icon: DeleteIcon,
         danger: true, run: () => handlers.current.remove(source) },
     );
     return operations;
   });
   if (!data) {
     return feeds.error
-      ? <Note tone="error" title={t('follow:feedSources.loadFailed')}>{errorMessage(feeds.error)}</Note>
-      : <div dangerouslySetInnerHTML={{ __html: skeletonHtml(t('follow:feedSources.loading'), { fill: false }) }} />;
+      ? <QueryErrorNote titleKey="follow:feedSources.loadFailed" query={feeds} />
+      : <div role="status" aria-label={t('follow:feedSources.loading')} data-skeleton="">
+        <div aria-hidden="true" inert dangerouslySetInnerHTML={{ __html: feedSourcesSkeleton() }} />
+      </div>;
   }
 
   return (
     <div className="flex flex-col gap-3">
-      <section aria-label={t('follow:feedSources.listLabel')}
-        className={cardClass({ padding: 'none', className: 'flex flex-col gap-4 px-6 py-5 max-sm:px-4' })} onKeyDown={menu.onKeyDown}>
+      <section data-table-surface="" aria-label={t('follow:feedSources.listLabel')}
+        className={cardClass({ padding: 'none', className: FEED_SOURCE_CARD })} onKeyDown={menu.onKeyDown}>
       {menu.menu}
       <div data-responsive-toolbar="">
         <div data-toolbar-heading="">
         <h3 className="text-title-2-medium text-text-primary">{t('follow:feedSources.title')}</h3>
         <span className="text-body-2-regular text-text-secondary">{t('follow:feedSources.summary', { count: sources.length, unread: Number(data.unread) || 0 })}</span>
         </div>
+        <div data-toolbar-search=""><IndexSearch fullWidth label={t('follow:feedSources.search')} value={query} onQuery={value => { setQuery(value); setPage(1) }} /></div>
         <div data-toolbar-actions="">
         <Button onClick={check} disabled={readOnly} {...busyProps(action.busy === 'check')}>{t('follow:feedSources.fetchNow')}</Button>
         <TableColumnControls preferences={preferences} label={t('follow:feedSources.title')} />
@@ -452,12 +449,12 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
       </div>
 
       {failing.length || action.error ? (
-        <div className="flex flex-col gap-3">
+        <div data-table-notes="" className="flex flex-col gap-3">
           {/* 拉不动的源并成一条：每条源一行「源名：报错首行」，几条源同时坏也不把表格推出首屏；
               表格里那一行的状态徽章同时标着「拉取失败」。 */}
           {failing.length ? (
             <Note tone="error" title={t('follow:feedSources.failedTitle', { count: failing.length })}
-              extra={<ul className="flex flex-col gap-0.5 text-body-2-regular">
+              detail={<ul className="flex flex-col gap-0.5 text-body-2-regular">
                 {failing.map((source) => (
                   <li key={source.id} className="min-w-0 truncate" title={codedText(source, 'last_error')}>
                     {t('follow:shared.labeled', { label: feedName(source), value: errorHeadline(codedText(source, 'last_error')) || t('follow:shared.noReason') })}
@@ -478,8 +475,11 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
         </SelectionDock>
 
       {sources.length ? (
-        <DataTableFrame follow preferences={preferences} onRowClick={(key) => toggleRow(Number(key))}>
-          <Table aria-label={t('follow:feedSources.title')} size="sm"
+        <DataTableFrame ref={tableTop} follow preferences={preferences} onRowClick={(key) => toggleRow(Number(key))}
+          rectangleSelecting={selected.size > 0} onRectangle={!bulk.isPending ? (keys, add) => table.setRowSelection({
+            ...(add ? rowSelection : {}), ...Object.fromEntries(keys.map(key => [key, true])),
+          }) : undefined}>
+          <Table aria-label={t('follow:feedSources.title')}
             sortDescriptor={sorting[0] ? { column: sorting[0].id, direction: sorting[0].desc ? 'descending' : 'ascending' } : undefined}
             onSortChange={(sort) => table.getColumn(String(sort.column))?.toggleSorting(sort.direction === 'descending')}>
             <TableHeader>
@@ -510,18 +510,13 @@ export function FeedSources({ readOnly, toast, onAdd, selection }: {
             </TableBody>
           </Table>
         </DataTableFrame>
-      ) : (
-        <EmptyState icon={RiRssLine} title={t('follow:feedSources.empty')} size="compact"
-          actions={!readOnly ? <Button variant="secondary" onClick={onAdd}>{t('follow:feedSources.add')}</Button> : undefined}>
-          {t('follow:feedSources.emptyHint')}
-        </EmptyState>
-      )}
+      ) : null}
       {sources.length ? (
         <DataTableFooter label={t('follow:feedSources.footerLabel')} total={win.total} unit={t('follow:feedSources.unit')}
-          pagination={{ pageIndex: win.page - 1, pageSize }}
+          pagination={{ pageIndex: win.page - 1, pageSize }} scrollTarget={tableTop}
           onChange={(next) => { setPageSize(next.pageSize); setPage(next.pageIndex + 1); }} />
       ) : null}
-      <footer className="-mx-6 -mb-5 flex flex-wrap items-center gap-2 border-t border-separator-border rounded-b-2xl bg-card-footer px-6 py-4 max-sm:-mx-4 max-sm:px-4">
+      <footer className={FEED_SOURCE_FOOTER}>
         <span role="status" className="mr-auto text-body-2-regular text-text-secondary">
           {t('follow:feedSources.footerSummary', { unread: Number(data.unread) || 0, enabled: sources.filter((source) => source.enabled).length, total: sources.length })}
         </span>

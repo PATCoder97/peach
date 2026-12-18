@@ -11,6 +11,7 @@
 import type { InfiniteData, QueryKey } from '@tanstack/react-query';
 
 import { apiGet } from '../../api';
+import { readColumnFilters } from '../../column-filters';
 import { javImageKind } from '../../jav-artwork';
 import type { CatalogGridProps, MediaItem, MediaPage } from './types';
 import { queryClient } from '../query';
@@ -38,17 +39,30 @@ export function catalogParams(filters: Readonly<Record<string, string>>, exclude
   return params.toString();
 }
 
-export function catalogListScope(props: CatalogGridProps): string {
+export function catalogListScope(props: Pick<CatalogGridProps, 'mode' | 'filters' | 'listScope' | 'entityKey' | 'wall'>): string {
   const params = new URLSearchParams(catalogParams(props.filters || {}, false));
   if (!new URLSearchParams(globalThis.location?.search).has('seed')) params.delete('seed');
+  if (props.mode === 'catalog' && !props.wall && props.filters?.state !== 'trash') {
+    params.delete('sort');
+    params.delete('dir');
+  }
   return `${props.mode}:${props.listScope || props.entityKey || ''}:${params}`;
+}
+
+/** 资料页表格与侧栏共用当前作品集合的列筛选。 */
+export function entityWorksListKey(kind: string, name: string, filters: Readonly<Record<string, string>>, jav: boolean, seed: string): string {
+  return JSON.stringify([kind, name, filters, jav, filters.sort === 'seed' ? seed : '']);
 }
 
 /** 启用列筛选的卡片统一取主网格，竖屏作品同样按这一批条件取数。 */
 export function catalogCardProps(props: CatalogGridProps, columnFilters: string | undefined): CatalogGridProps {
   if (!columnFilters || props.wall) return props;
-  return { ...props, filters: { ...props.filters, column_filters: columnFilters },
+  return { ...props, filters: { ...props.filters, column_filters: mergeCatalogColumns(props.filters?.column_filters, columnFilters) },
     initial: null, excludeVertical: false, mix: false, shorts: false };
+}
+
+export function mergeCatalogColumns(address: string | undefined, local: string): string {
+  return address ? JSON.stringify({ ...readColumnFilters(address), ...readColumnFilters(local) }) : local;
 }
 
 export const catalogKey = (params: string, revision: number): QueryKey => ['catalog-grid', 'catalog', params, revision];

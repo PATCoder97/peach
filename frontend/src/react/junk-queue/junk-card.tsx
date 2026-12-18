@@ -10,7 +10,9 @@
  * 标题照遗留层写成转义后的 HTML：`data-middle-truncate` 由中段截断（`src/ui-kit/middle-truncate.ts`）按宽度
  * 从中间截断，它直接改写这一格的文字，交给 React 管的话下一次重画会和它互相覆盖。 */
 import { memo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
-import { RiCheckboxLine, RiDeleteBinLine, RiFolderOpenLine, RiPlayLine, RiRestartLine } from '@remixicon/react';
+import { hasSelectionModifier } from '../../selection';
+import { spriteGlyph } from '../components/sprite-glyph';
+import { DeleteIcon, OpenDetailsIcon, RevealFileIcon, SelectItemsIcon } from '../components/action-icons';
 import { esc, fmtSize } from '@peach/legacy/core';
 import { Button } from '@/components/base/buttons/button';
 
@@ -40,7 +42,7 @@ export interface JunkCardProps {
 
 type Busy = '' | 'reveal' | JunkOperation;
 
-const picking = (selectMode: boolean, event: MouseEvent) => selectMode || event.shiftKey || event.ctrlKey || event.metaKey;
+const picking = (selectMode: boolean, event: MouseEvent) => selectMode || hasSelectionModifier(event);
 
 /** 卡片与列表行共用的那三颗键与状态行：打开位置、判断（不是垃圾／重新判断）、移入回收站。
  *  写 ledger 的两颗成功后壳重读队列，这一条随之离开；失败由壳报，键恢复成可点。 */
@@ -73,11 +75,11 @@ export function JunkActions({ state, compact }: { state: ReturnType<typeof useJu
     <div data-jav-actions="" data-junk-actions="" data-compact={compact ? '' : undefined} data-has-source=""
       className="flex flex-wrap gap-2">
       <Button variant="secondary" size={size} data-junk-action="reveal" iconOnly={compact}
-        leadingIcon={compact ? RiFolderOpenLine : undefined} title={t('cleanup:junk.revealTitle')} aria-label={t('cleanup:junk.revealTitle')}
+        leadingIcon={compact ? RevealFileIcon : undefined} title={t('cleanup:junk.revealTitle')} aria-label={t('cleanup:junk.revealTitle')}
         {...busyProps(busy === 'reveal')} onClick={reveal}>{compact ? null : t('cleanup:junk.reveal')}</Button>
       <Button variant="secondary" size={size} data-junk-action={decision.operation} title={decision.label}
         {...busyProps(busy === decision.operation)} onClick={operate(decision.operation)}>{decision.label}</Button>
-      <Button variant="danger" size={size} data-junk-action="dispose" title={t('cleanup:duplicates.moveToTrash')}
+      <Button variant="secondary" size={size} data-junk-action="dispose" title={t('cleanup:duplicates.moveToTrash')}
         {...busyProps(busy === 'dispose')} onClick={operate('dispose')}>{t('cleanup:duplicates.moveToTrash')}</Button>
       <span data-junk-state="" aria-live="polite" className="basis-full text-caption-1-regular text-text-secondary empty:hidden">
         {status}</span>
@@ -91,19 +93,19 @@ export const junkOpenable = (item: JunkItem) => item.junk_kind === 'video' || it
 export function junkContextOperations(item: JunkItem, view: JunkView, selected: boolean, actions: JunkQueueActions, busy = false) {
   const decision = junkDecision(view);
   const operations: WorkContextOperation[] = [
-    { id: 'reveal', label: t('cleanup:junk.reveal'), icon: RiFolderOpenLine, disabled: busy,
+    { id: 'reveal', label: t('cleanup:junk.reveal'), icon: RevealFileIcon, disabled: busy,
       run: async () => {
         const failure = await actions.reveal(item);
         if (failure) throw new Error(failure);
       } },
-    { id: 'select', label: t(selected ? 'catalog:mediaActions.deselect' : 'catalog:mediaActions.select'), icon: RiCheckboxLine,
+    { id: 'select', label: t(selected ? 'catalog:mediaActions.deselect' : 'catalog:mediaActions.select'), icon: SelectItemsIcon,
       run: () => actions.toggleSelection(item.id, false) },
-    { id: decision.operation, label: decision.label, icon: RiRestartLine, disabled: busy,
+    { id: decision.operation, label: decision.label, icon: spriteGlyph(decision.glyph), disabled: busy,
       run: () => actions.operate(item, decision.operation) },
-    { id: 'trash', label: t('cleanup:duplicates.moveToTrash'), icon: RiDeleteBinLine, danger: true, disabled: busy,
+    { id: 'trash', label: t('cleanup:duplicates.moveToTrash'), icon: DeleteIcon, danger: true, disabled: busy,
       run: () => actions.operate(item, 'dispose') },
   ];
-  if (junkOpenable(item)) operations.unshift({ id: 'open', label: t('catalog:mediaActions.open'), icon: RiPlayLine,
+  if (junkOpenable(item)) operations.unshift({ id: 'open', label: t('catalog:mediaActions.open'), icon: OpenDetailsIcon,
     run: anchor => actions.open(item, anchor) });
   return operations;
 }

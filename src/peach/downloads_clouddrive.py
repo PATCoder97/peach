@@ -32,7 +32,7 @@ from . import downloads_clouddrive_pb2 as pb
 from . import interface_text
 from .content_words import SUGGESTED_CLOUD_FOLDER
 from .downloads import (
-    DONE, ERROR, MISSING, RUNNING, DownloadError, DownloadTask, Magnet, Problem, RemoteStatus,
+    CD2_OUTSIDE_TOKEN_ROOT, DONE, ERROR, MISSING, RUNNING, DownloadError, DownloadTask, Magnet, Problem, RemoteStatus,
     classify_remote_message, clean_address, magnet_info_hash, problem_codes, storage_full,
 )
 from .push_discovery import CloudPrefix, normalise_prefix
@@ -112,22 +112,40 @@ def open_channel(address: str) -> grpc.Channel:
             if secure else grpc.insecure_channel(target))
 
 
-def answers(address: str, *, timeout: float = PROBE_TIMEOUT) -> bool:
-    """不带令牌调 `GetSystemInfo`，正常应答才算这个地址上有 CloudDrive2。"""
+def public_info(address: str, *, timeout: float = PROBE_TIMEOUT):
+    """不带令牌读取系统就绪状态及服务公开的登录账号。"""
     request_type, response_type = _METHODS["GetSystemInfo"]
     with open_channel(address) as channel:
         stub = channel.unary_unary(
             SERVICE + "GetSystemInfo", request_serializer=request_type.SerializeToString,
             response_deserializer=response_type.FromString)
         try:
-            stub(request_type(), timeout=timeout)
+            return stub(request_type(), timeout=timeout)
         except grpc.RpcError:
-            return False
-    return True
+            return None
 
 
-def discover(addresses: tuple[str, ...] = LOCAL_ADDRESSES) -> str:
-    """按顺序试，返回第一个应答的地址；都不应答时报错并原样列出试过的地址。"""
+def verify_account(address, owner):
+    if owner:
+        info = public_info(address)
+        if not info or info.UserName != owner:
+            raise DownloadError("config", "errors.downloadRpc.cloudAccountChanged")
+
+
+def answers(address: str, *, timeout: float = PROBE_TIMEOUT) -> bool:
+    return public_info(address, timeout=timeout) is not None
+
+
+def local_address(addresses: tuple[str, ...] = LOCAL_ADDRESSES, *, preferred: str = "") -> str:
+    """只用匿名系统信息请求找本机服务，可在安装或启动后再次调用。"""
+    if preferred:
+        from .listening import is_loopback
+        try:
+            preferred = clean_address(preferred)
+            if is_loopback(urlsplit(preferred).hostname or ""):
+                addresses = tuple(dict.fromkeys((preferred, *addresses)))
+        except ValueError:
+            pass
     for address in addresses:
         try:
             normalized = clean_address(address)
@@ -135,6 +153,13 @@ def discover(addresses: tuple[str, ...] = LOCAL_ADDRESSES) -> str:
             continue
         if normalized and answers(normalized):
             return normalized
+    return ""
+
+
+def discover(addresses: tuple[str, ...] = LOCAL_ADDRESSES) -> str:
+    address = local_address(addresses)
+    if address:
+        return address
     raise DownloadError("network", "errors.downloadsClouddrive.noLocalAnswer", {"tried": list(addresses)})
 
 
@@ -218,6 +243,13 @@ def within_token_root(root: str, path: str) -> str:
     return path
 
 
+def legacy_cloud_path(root: str, path: str) -> str | None:
+    """把旧版直接发给 CloudDrive2 的路径还原为令牌内的完整路径。"""
+    if not path or token_path(root, path) is not None:
+        return None
+    return clean_remote(root).rstrip("/") + clean_remote(path)
+
+
 @dataclass(frozen=True)
 class Folder:
     path: str
@@ -225,6 +257,7 @@ class Folder:
     cloud_name: str
     cloud_account: str
     can_manage: bool = True
+    directory_id: str = ""
 
 
 class CloudDriveClient:
@@ -275,7 +308,7 @@ class CloudDriveClient:
         """Peach 记的完整路径换成发给 CloudDrive2 的路径；不在令牌根目录下就报错，不让它建错地方。"""
         inner = token_path(self.root, path)
         if inner is None:
-            raise DownloadError("config", "errors.downloadsClouddrive.outsideTokenRoot",
+            raise DownloadError("config", CD2_OUTSIDE_TOKEN_ROOT,
                                 {"path": path, "root": self.root})
         return inner
 
@@ -299,7 +332,7 @@ class CloudDriveClient:
         if found is None or not found.isDirectory:
             raise DownloadError("config", "errors.downloadsClouddrive.folderMissing", {"path": path})
         return Folder(path, bool(found.canOfflineDownload), found.CloudAPI.name,
-                      found.CloudAPI.userName, bool(found.supportOfflineDownloadManagement))
+                      found.CloudAPI.userName, bool(found.supportOfflineDownloadManagement), found.id)
 
     def refresh_directory(self, path: str) -> None:
         """完整读取目标目录元数据，让远端新文件进入 CloudDrive 与挂载的目录缓存。"""
@@ -394,27 +427,66 @@ class CloudDriveProvider:
 
     def submit(self, magnet: Magnet, target: str) -> RemoteStatus:
         with self.client() as client:
-            folder = client.folder(target)
-            if not folder.can_offline:
-                raise DownloadError("config", "errors.downloadsClouddrive.offlineUnsupported", {"target": target})
-            existing = match_offline(client.offline_files(target), magnet.info_hash) if folder.can_manage else None
-            if existing is not None:
-                status = offline_status(existing)
-                return dataclasses.replace(status, adopted=True)
-            try:
-                quota = client.quota(folder) if folder.can_manage else None
-            except DownloadError as error:
-                if error.failure != "rejected":
-                    raise
-                quota = None  # 这一侧不支持查配额时照常提交，由提交接口自己拒。
-            if quota is not None and quota.total > 0 and quota.left <= 0:
-                raise DownloadError("quota", "errors.downloadsClouddrive.quotaUsedUp",
-                                    {"used": quota.used, "total": quota.total})
-            client.add(magnet.uri, target)
+            return self._submit(client, magnet, target)
+
+    @staticmethod
+    def _submit(client: CloudDriveClient, magnet: Magnet, target: str) -> RemoteStatus:
+        folder = client.folder(target)
+        if not folder.can_offline:
+            raise DownloadError("config", "errors.downloadsClouddrive.offlineUnsupported", {"target": target})
+        existing = match_offline(client.offline_files(target), magnet.info_hash) if folder.can_manage else None
+        if existing is not None:
+            return dataclasses.replace(offline_status(existing), adopted=True)
+        try:
+            quota = client.quota(folder) if folder.can_manage else None
+        except DownloadError as error:
+            if error.failure != "rejected":
+                raise
+            quota = None  # 这一侧不支持查配额时照常提交，由提交接口自己拒。
+        if quota is not None and quota.total > 0 and quota.left <= 0:
+            raise DownloadError("quota", "errors.downloadsClouddrive.quotaUsedUp",
+                                {"used": quota.used, "total": quota.total})
+        client.add(magnet.uri, target)
         return RemoteStatus(RUNNING, name=magnet.name)
+
+    def retry_submit(self, task: DownloadTask, magnet: Magnet) -> RemoteStatus:
+        with self.client() as client:
+            existing = self._legacy_match(client, task)
+            if existing is not None:
+                return dataclasses.replace(offline_status(existing[1]), adopted=True)
+            return self._submit(client, magnet, task.target)
+
+    @staticmethod
+    def _legacy_match(client: CloudDriveClient, task: DownloadTask) -> tuple[Folder, pb.OfflineFile] | None:
+        target = legacy_cloud_path(client.root, task.target)
+        if not target or not task.info_hash:
+            return None
+        try:
+            folder = client.folder(target)
+        except DownloadError as error:
+            if error.code == "errors.downloadsClouddrive.folderMissing":
+                return None
+            raise
+        if not folder.can_manage:
+            return None
+        existing = match_offline(client.offline_files(target), task.info_hash)
+        if existing is None or (task.remote_id and existing.fileId and task.remote_id != existing.fileId):
+            return None
+        if folder.directory_id and existing.parentId and folder.directory_id != existing.parentId:
+            return None
+        task.target = target
+        return folder, existing
+
+    def recover_legacy_target(self, task: DownloadTask) -> RemoteStatus | None:
+        with self.client() as client:
+            existing = self._legacy_match(client, task)
+            return offline_status(existing[1]) if existing is not None else None
 
     def status(self, task: DownloadTask) -> RemoteStatus:
         with self.client() as client:
+            existing = self._legacy_match(client, task)
+            if existing is not None:
+                return offline_status(existing[1])
             if not client.folder(task.target).can_manage:
                 return RemoteStatus(DONE if self._landed(client, task) else RUNNING, name=task.remote_name or task.display_name)
             return offline_status(match_offline(client.offline_files(task.target), task.info_hash or ""))
@@ -432,7 +504,8 @@ class CloudDriveProvider:
 
     def cancel(self, task: DownloadTask) -> None:
         with self.client() as client:
-            folder = client.folder(task.target)
+            existing = self._legacy_match(client, task)
+            folder = existing[0] if existing is not None else client.folder(task.target)
             if not folder.can_manage:
                 raise DownloadError("config", "errors.downloadsClouddrive.cancelUnsupported")
             client.remove(folder, task.info_hash or "")
@@ -459,7 +532,7 @@ def empty_report(address: str, problems: list[str] | None = None) -> dict:
     """
     problems = list(problems or ())
     return {"ok": not problems, "address": address, "permissions": [], "missing": [], "missing_codes": [],
-            "root": "", "folder": None, "quota": None, "suggested_target": None, "suggested_pikpak_root": "",
+            "root": "", "folder": None, "quota": None, "suggested_target": None, "target_choices": [], "suggested_pikpak_root": "",
             "problems": problems, "problem_codes": problem_codes(problems)}
 
 
@@ -571,16 +644,24 @@ def _suggest_target(report: dict, client: CloudDriveClient, probe: _PrefixProbe,
                     hints: Hints) -> str:
     """推一个 115 目标目录。目录存在才返回它，接着查离线与配额；不存在只报建议值。"""
     declared = _roots(hints, "115")
-    hits = sorted(probe.of_cloud(CLOUDS_115),
-                  key=lambda hit: (hit[0].root.casefold() not in declared, len(hit[0].prefix)))
+    hits = probe.of_cloud(CLOUDS_115)
     if not hits:
         known = [entry.prefix for entry in probe.prefixes]
         add_problem(report, Problem("labels.downloadsClouddrive.no115Prefix", {"known": known}) if known
                     else Problem("labels.downloadsClouddrive.noPrefixes"))
         return ""
-    candidate = f"{hits[0][0].prefix}/{SUGGESTED_FOLDER}"
-    if token_path(client.root, candidate) is None:
-        candidate = within_token_root(client.root, hits[0][0].prefix)
+    mapped = [hit for hit in hits if hit[0].root.casefold() in declared]
+    candidates = []
+    for entry, _ in mapped or hits:
+        candidate = f"{entry.prefix}/{SUGGESTED_FOLDER}"
+        if token_path(client.root, candidate) is None:
+            candidate = within_token_root(client.root, entry.prefix)
+        if candidate not in candidates:
+            candidates.append(candidate)
+    if len(candidates) != 1:
+        report["target_choices"] = candidates
+        return ""
+    candidate = candidates[0]
     found = client.find(candidate)
     exists = found is not None and found.isDirectory
     report["suggested_target"] = {"path": candidate, "exists": exists}
@@ -592,10 +673,13 @@ def _suggest_pikpak_root(report: dict, probe: _PrefixProbe, hints: Hints) -> Non
     declared = _roots(hints, "pikpak")
     if not declared:
         return
+    matches = set()
     for entry, found in probe.of_cloud(CLOUDS_PIKPAK):
         cloud_path = found.CloudAPI.path if found.CloudAPI.HasField("path") else ""
         at_root = found.isCloudRoot or (bool(cloud_path) and normalise_prefix(cloud_path) == entry.prefix)
         if at_root and entry.root.casefold() in declared:
-            report["suggested_pikpak_root"] = declared[entry.root.casefold()]
-            return
-    add_problem(report, Problem("labels.downloadsClouddrive.noPikpakRootPrefix"))
+            matches.add(declared[entry.root.casefold()])
+    if len(matches) == 1:
+        report["suggested_pikpak_root"] = matches.pop()
+    elif not matches:
+        add_problem(report, Problem("labels.downloadsClouddrive.noPikpakRootPrefix"))

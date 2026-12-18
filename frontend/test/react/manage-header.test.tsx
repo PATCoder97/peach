@@ -2,7 +2,7 @@
  * 先占位后落读数，同一页重画时读数那一格原地换字，以及它作为常驻组件（`RESIDENT_ROUTES['manage-header']`）在
  * 路由树里的行为：宿主就是 `[data-manage-header]`、骨架在首帧的同一个任务里换掉、句柄同步画完、抛错只卸组件。
  *
- * 指示线的滑动、标题居中与窄屏收档要量布局，由 e2e 在浏览器里走（`e2e/management-layout.test.ts`）。 */
+ * 指示线、标题居中与窄屏字阶在浏览器回归中检查。 */
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -67,6 +67,7 @@ afterEach(async () => {
 function shellActions(): ShellActions {
   return {
     openItem: vi.fn(), openEntity: vi.fn(), openTag: vi.fn(), openTasteSignal: vi.fn(), navigate: vi.fn(),
+    playSavedFilter: vi.fn(),
     openManage: vi.fn(), managePath: vi.fn(() => ''), openFollow: vi.fn(), receipt: vi.fn(), toast: vi.fn(),
     failure: vi.fn(), revealSource: vi.fn(async () => ''), reopenTutorial: vi.fn(async () => {}),
     routeReview: vi.fn(),
@@ -150,9 +151,11 @@ describe('换手', () => {
     expect(host.root.childNodes.length, '骨架清掉了，首帧没有 props、画成空').toBe(0);
 
     await act(async () => { api!.render(first) });
+    /* `data-react-aria-*` 是 React Aria 运行时给可按元素打的标记，静态骨架里没有，不算结构。 */
     const shape = (node: ParentNode) => [...node.querySelectorAll('*')]
       .filter(el => !el.hasAttribute('data-pill-thumb'))
-      .map((el) => [el.tagName, ...[...el.attributes].map((a) => a.name).filter((name) => name.startsWith('data-') || name.startsWith('aria-')).sort()].join(' '))
+      .map((el) => [el.tagName, ...[...el.attributes].map((a) => a.name)
+        .filter((name) => (name.startsWith('data-') || name.startsWith('aria-')) && !name.startsWith('data-react-aria-')).sort()].join(' '))
       .filter((line) => !line.startsWith('USE'));
     expect(shape(host.root)).toEqual(shape(skeleton));
     expect(host.root.querySelector('[data-pill-thumb]')).not.toBeNull();
@@ -217,7 +220,6 @@ describe('换手', () => {
     expect(root.childElementCount).toBe(0);
     render(props('cleanup', '/data-cleanup'));
     expect(title(root)).toBe('数据管理');
-    expect(root.querySelector('[data-manage-title]')!.hasAttribute('data-compact')).toBe(true);
     expect(root.querySelector('[data-manage-crumb]')).toBeNull();
   });
 });
@@ -266,7 +268,7 @@ describe('管理条与面包屑', () => {
     const { root, host } = await setup(props('cleanup', '/duplicates'));
     const link = root.querySelector<HTMLAnchorElement>('[data-manage-crumb] a')!;
     expect(link.getAttribute('href')).toBe('/data-cleanup');
-    expect(root.querySelector('[data-manage-crumb] [aria-current="true"]')!.textContent).toBe('重复文件');
+    expect(root.querySelector('[data-manage-crumb] [aria-current="page"]')!.textContent).toBe('重复文件');
     const fire = (init: MouseEventInit) => {
       const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init });
       act(() => { link.dispatchEvent(event) });

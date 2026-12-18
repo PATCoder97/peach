@@ -58,6 +58,15 @@ class Response:
 
 
 class TrayTests(unittest.TestCase):
+    def test_tray_open_uses_default_browser_after_setup(self):
+        config = Mock(data_root=Path("sample"))
+        browser = Mock()
+        gate = SetupGate(Mock(), config, waiting=False, open_browser=browser)
+        tray = Mock(gate=gate)
+        with patch.object(tray_module, "normal_url", return_value="https://peach.invalid/"):
+            PeachTray.open(tray)
+        browser.assert_called_once_with("https://peach.invalid/")
+
     def test_create_icon_has_expected_size_and_alpha(self):
         icon = create_icon(64)
         self.assertEqual(icon.size, (64, 64))
@@ -146,6 +155,59 @@ class TrayTests(unittest.TestCase):
     def test_hidpi_prefers_per_monitor_v2(self, set_context):
         set_context.return_value = True
         self.assertEqual(enable_hidpi(), "per-monitor-v2")
+
+    @patch("peach.tray.ctypes.WinDLL", create=True)
+    @patch("peach.tray.sys.getwindowsversion", create=True)
+    def test_menu_theme_opts_in_without_forcing_dark(self, windows_version, load_dll):
+        from peach import tray
+
+        windows_version.return_value.build = 18362
+        with patch.object(tray.sys, "platform", "win32"):
+            tray.enable_windows_menu_theme()
+
+        load_dll.assert_called_once_with("uxtheme.dll")
+        load_dll.return_value.__getitem__.assert_called_once_with(135)
+        load_dll.return_value.__getitem__.return_value.assert_called_once_with(1)
+
+    @patch("peach.tray.ctypes.WinDLL", create=True)
+    @patch("peach.tray.sys.getwindowsversion", create=True)
+    def test_menu_theme_skips_the_legacy_ordinal(self, windows_version, load_dll):
+        from peach import tray
+
+        windows_version.return_value.build = 17763
+        with patch.object(tray.sys, "platform", "win32"):
+            tray.enable_windows_menu_theme()
+
+        load_dll.assert_not_called()
+
+    def test_background_windows_menu_refresh_waits_for_the_window_thread(self):
+        refresh = Mock()
+        win32 = Mock()
+        icon = Mock(_hwnd=None, _message_handlers={}, update_menu=refresh)
+        with patch.dict(sys.modules, {"pystray._util.win32": win32}):
+            tray_module.attach_windows_menu_updates(icon)
+
+        def request_from_background():
+            worker = threading.Thread(target=icon.update_menu)
+            worker.start()
+            worker.join()
+
+        request_from_background()
+        win32.PostMessage.assert_not_called()
+        icon._hwnd = 42
+        icon.update_menu()
+        refresh.assert_called_once_with()
+        refresh.reset_mock()
+
+        request_from_background()
+        win32.PostMessage.assert_called_once_with(42, tray_module.WINDOWS_MENU_REFRESH, 0, 0)
+        refresh.assert_not_called()
+
+        icon._message_handlers[tray_module.WINDOWS_MENU_REFRESH](0, 0)
+        refresh.assert_called_once_with()
+        win32.PostMessage.return_value = False
+        request_from_background()
+        refresh.assert_called_once_with()
 
     def test_update_check_is_background_notification_not_modal_dialog(self):
         snapshot = VersionSnapshot("0.2.1", "master", "abc12345", False, False, None)
@@ -535,17 +597,21 @@ class ServiceStatusTests(unittest.TestCase):
 class ReplicationSwitchTests(unittest.TestCase):
     """ADR-0023 第 3 阶段：`replication.enabled = false` 时托盘不装配复制那一层。"""
 
-    def items(self, enabled):
-        with patch("peach.tray.REPLICATION_ENABLED", enabled):
+    def items(self, enabled, packaged):
+        with patch("peach.tray.REPLICATION_ENABLED", enabled), patch("peach.tray.standalone", return_value=packaged):
             return ledger_menu_items(
                 lambda label, action: (label, action), Mock(), Mock())
 
     def test_menu_items_disappear_when_replication_is_off(self):
-        self.assertEqual(self.items(False), [])
+        for packaged in (False, True):
+            with self.subTest(packaged=packaged):
+                self.assertEqual(self.items(False, packaged), [])
 
     def test_menu_items_are_assembled_when_replication_is_on(self):
-        labels = [label for label, _ in self.items(True)]
-        self.assertEqual(labels, ["同步数据库", "由本机接管数据库写入"])
+        for packaged in (False, True):
+            with self.subTest(packaged=packaged):
+                labels = [label for label, _ in self.items(True, packaged)]
+                self.assertEqual(labels, ["同步数据库", "由本机接管数据库写入"])
 
     def test_sync_ledger_refuses_instead_of_probing_a_share(self):
         """菜单项没了，但托盘还有别的入口；这条路径会去探一个不存在的共享。"""
@@ -760,6 +826,7 @@ class LogRetentionAtStartupTests(unittest.TestCase):
                 mock.patch.object(tray, "Lifecycle"), \
                 mock.patch.object(tray.log_retention, "sweep", side_effect=sweep), \
                 mock.patch.object(tray, "log_to_file"), \
+                mock.patch.object(tray, "attach_windows_menu_updates"), \
                 mock.patch.object(tray, "build_setup_service_specs", return_value=()), \
                 mock.patch.object(tray, "ServiceManager", side_effect=manager), \
                 mock.patch.object(tray, "PeachTray", return_value=icon) as windows_tray, \
@@ -1295,16 +1362,25 @@ class MacMenuBarActionTests(unittest.TestCase):
         fake = types.ModuleType("peach.menubar")
         fake.MenuBarApp, fake.Submenu = MenuBarApp, Submenu
         with patch.dict(sys.modules, {"peach.menubar": fake}),                 patch.object(tray_module, "VersionManager", return_value=versions),                 patch.object(tray_module, "standalone", return_value=True):
-            gate = Mock(waiting=False)
-            tray_module.run_macos_menu_bar(Mock(), gate)
+            manager = Mock()
+            manager.status_details.return_value = ()
+            browser = Mock()
+            gate = tray_module.SetupGate(manager, Mock(), waiting=False, open_browser=browser)
+            tray_module.run_macos_menu_bar(manager, gate)
         with tempfile.TemporaryDirectory() as directory,                 patch("peach.support_bundle.save_bundle", return_value=Path(directory) / "peach-support.zip"),                 patch.object(tray_module.subprocess, "run") as opened:
             run_handler("导出诊断报告")
             run_handler("检查更新", submenu="版本与更新")
         self.assertEqual(opened.call_args.args[0][:2], ["open", "-R"])
         versions.check.assert_called_once()
-        # 已在运行时再点开应用（reopen）与菜单第一项是同一个动作：打开网页。
-        built["reopen"]()
-        gate.open.assert_called_once_with()
+        address = "http://127.0.0.1:9123/"
+        webview = types.ModuleType("peach.macos_webview")
+        webview.MacWindow = Mock()
+        with patch.dict(sys.modules, {"peach.macos_webview": webview}), \
+                patch.object(tray_module, "normal_url", return_value=address):
+            built["items"][0][1]()
+            built["items"][1][1].items()[0][1]()
+            built["reopen"]()
+        self.assertEqual([call.args for call in browser.call_args_list], [(address,)] * 3)
         self.assertIn(("Peach 诊断报告", "诊断报告已保存：peach-support.zip"), built["notices"])
         self.assertIn(("Peach 版本与更新", versions.check.return_value.message), built["notices"])
 
@@ -1520,6 +1596,7 @@ class ServiceRevivalTests(unittest.TestCase):
     def tray(self, manager):
         gate = Mock()
         gate.waiting = False
+        gate.config.directory.return_value = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state"
         snapshot = VersionSnapshot("0.7.14", "master", "abc12345", False, True, "origin/master")
         with patch("peach.tray.pystray.Icon", return_value=Mock()):
             return PeachTray(manager, FakeVersions(snapshot), FakeUpdates(), gate)
@@ -1536,6 +1613,7 @@ class ServiceRevivalTests(unittest.TestCase):
         manager = Mock()
         manager.specs = (self.SPEC,)
         manager.healthy.return_value = healthy
+        manager.desktop_faults.return_value = set() if healthy else {"service"}
         return manager
 
     def test_a_port_that_went_dark_is_refilled_on_the_next_health_round(self):
@@ -1752,6 +1830,81 @@ class ServiceLaunchEvidenceTests(unittest.TestCase):
         self.assertTrue(any("reason: manual service restart" in line for line in logs.output), logs.output)
 
 
+class CrashedChildBackoffTests(unittest.TestCase):
+    """子进程没通过健康检查就退出时，补拉逐次推迟。
+
+    端口被占、没有权限这类故障让 `peach serve` 一启动就退出；健康监测每 2–10 s 补拉一次，
+    每个新进程都会上报一遍启动诊断。
+    """
+
+    SPEC = ServiceSpec("http", "http://local/healthz", ("peach", "serve"), True)
+
+    def setUp(self):
+        self.now = 1000.0
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.processes = []
+
+        def popen(*_args, **_kwargs):
+            process = Mock(pid=100 + len(self.processes))
+            process.poll.return_value = 1
+            self.processes.append(process)
+            return process
+
+        self.get = Mock(side_effect=httpx.ConnectError("refused"))
+        self.manager = ServiceManager((self.SPEC,), popen=popen, log_dir=Path(directory.name),
+                                      health_get=self.get)
+        for patcher in (patch("peach.tray.time.monotonic", side_effect=lambda: self.now),
+                        patch("peach.tray.assign_to_job"),
+                        patch("peach.tray.create_kill_on_close_job")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tick(self, seconds):
+        self.now += seconds
+        self.manager.start_missing(reason="health monitor found the service unresponsive")
+        return len(self.processes)
+
+    def test_the_first_crash_relaunches_at_once_then_delays_double_up_to_the_cap(self):
+        self.manager.start_missing(reason="tray startup")
+        self.assertEqual(self.tick(1), 2)
+        with self.assertLogs("peach.tray", "INFO") as logs:
+            self.assertEqual(self.tick(1), 2)
+        self.assertIn("http service exited with code 1 before passing a health check, 2 times in a row; "
+                      "next launch in 5 s", logs.output[0])
+        self.assertEqual(self.tick(4.9), 2)
+        self.assertEqual(self.tick(0.1), 3)
+        self.assertEqual(self.tick(1), 3)
+        self.assertEqual(self.tick(9.9), 3)
+        self.assertEqual(self.tick(0.1), 4)
+        delays = []
+        for _ in range(8):
+            self.tick(1)
+            waited = 0.0
+            while len(self.processes) == len(delays) + 4:
+                waited += 5.0
+                self.tick(5.0)
+            delays.append(waited)
+        self.assertEqual(delays, [20.0, 40.0, 80.0, 160.0, 300.0, 300.0, 300.0, 300.0])
+
+    def test_passing_a_health_check_or_a_manual_stop_clears_the_streak(self):
+        self.manager.start_missing(reason="tray startup")
+        self.tick(1)
+        self.assertEqual(self.tick(1), 2)
+        self.manager.stop_owned()
+        self.assertEqual(self.tick(1), 3)
+        self.assertEqual(self.tick(1), 4)
+        self.assertEqual(self.tick(1), 4)
+        self.get.side_effect = None
+        self.get.return_value = Response()
+        self.processes[-1].poll.return_value = None
+        self.assertTrue(self.manager.healthy(self.SPEC))
+        self.processes[-1].poll.return_value = 1
+        self.get.side_effect = httpx.ConnectError("refused")
+        self.assertEqual(self.tick(1), 5)
+        self.assertEqual(self.tick(1), 6)
+
+
 class TrayLogFileTests(unittest.TestCase):
     def test_the_file_keeps_tray_events_and_drops_per_probe_http_noise(self):
         """健康检查十秒一轮，httpx 的 INFO 进文件的话一天一万多行，真正的启停记录被淹掉。"""
@@ -1832,6 +1985,7 @@ class TrayPreparationTests(unittest.TestCase):
     def manager(self, *, ready=True, problems=()):
         manager = Mock()
         manager.specs = ()
+        manager.desktop_faults.return_value = set() if ready else {"service"}
         manager.start_missing.side_effect = lambda **_kwargs: self.events.append("start")
         manager.wait_until_ready.return_value = ready
         manager.waiting_for_startup.return_value = False
@@ -1850,6 +2004,7 @@ class TrayPreparationTests(unittest.TestCase):
     def tray(self, manager, preparation):
         gate = Mock()
         gate.waiting = False
+        gate.config.directory.return_value = self.root / "state"
         snapshot = VersionSnapshot("0.37.0", "master", "abc12345", False, True, "origin/master")
         updates = FakeUpdates()
         updates.sweep_artifacts = lambda: None

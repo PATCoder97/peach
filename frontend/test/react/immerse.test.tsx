@@ -38,6 +38,7 @@ const player = vi.hoisted(() => ({
   sessions: 0,
   /** 每条片子的画面尺寸；没登记的按竖屏。 */
   dims: new Map<number, [number, number]>(),
+  load: new Map<number, Promise<unknown>>(),
 }));
 
 /** 一条假媒体：可读的时长、可写的播放位置，play／pause 改 `paused`。 */
@@ -66,7 +67,7 @@ vi.mock('../../src/player', async (importOriginal) => {
       fakeMedia(video, player.dims.get(options.item.id) ?? [1080, 1920]);
       const dispose = vi.fn();
       player.mounted.push({ video, item: options.item, session: options.session, dispose });
-      queueMicrotask(() => options.onLoaded?.());
+      void Promise.resolve(player.load.get(options.item.id)).then(() => options.onLoaded?.());
       return dispose;
     },
   };
@@ -79,7 +80,7 @@ const row = (id: number, patch: Partial<ImmerseItem> = {}): ImmerseItem => ({
 });
 
 const detail = (id: number, patch: Partial<DetailItem> = {}): DetailItem => ({
-  ...row(id), performers: ['甲'], creator: '', entity_refs: { performer: [{ id: 90 + id, has_image: true }] },
+  ...row(id), performers: ['甲'], creator: '', entity_refs: { performer: [{ id: 90 + id, name: '甲', has_image: true }] },
   feedback: undefined, o_count: 2, ...patch,
 } as DetailItem);
 
@@ -126,7 +127,7 @@ const posts = (fetcher: ReturnType<typeof serve>) => fetcher.mock.calls
 
 /* ── 宿主与页面 ── */
 
-type HostMock = { [K in keyof ImmerseHost]: Mock<ImmerseHost[K]> };
+type HostMock = { [K in keyof ImmerseHost]: Mock<NonNullable<ImmerseHost[K]>> };
 
 function makeHost(): HostMock {
   return {
@@ -167,6 +168,7 @@ type Loaded = Awaited<ReturnType<typeof load>>;
 function shellActions(): ShellActions {
   return {
     openItem: vi.fn(), openEntity: vi.fn(), openTag: vi.fn(), openTasteSignal: vi.fn(), navigate: vi.fn(),
+    playSavedFilter: vi.fn(),
     openManage: vi.fn(), managePath: vi.fn(() => ''), openFollow: vi.fn(), receipt: vi.fn(), toast: vi.fn(),
     failure: vi.fn(), revealSource: vi.fn(async () => ''), reopenTutorial: vi.fn(async () => {}),
     routeReview: vi.fn(),
@@ -213,13 +215,11 @@ const current = () => player.mounted.at(-1)!;
 
 /** 等一件事成立：换条要走两帧动画加 210ms 落位，都在 act 里等完。 */
 async function until(condition: () => boolean, ms = 2_000) {
-  await act(async () => {
-    const deadline = Date.now() + ms;
-    while (!condition()) {
-      if (Date.now() > deadline) throw new Error('等不到条件成立');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  });
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('等不到条件成立');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) });
+  }
 }
 const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) });
 
@@ -272,7 +272,7 @@ afterEach(async () => {
 describe('片单与起播', () => {
   it('抽样去掉画幅、随机取 60 条且偏移恒为 0；续取按 id 去重接在后面', () => {
     const query = new URLSearchParams(immerseQuery({ q: '', orient: 'portrait', tag: '剧情', jav: null }));
-    expect(Object.fromEntries(query)).toEqual({ tag: '剧情', sort: 'rand', limit: '60', offset: '0', thumb: '' });
+    expect(Object.fromEntries(query)).toEqual({ tag: '剧情', sort: 'rand', limit: '60', offset: '0', count: '0', thumb: '' });
     expect(extendList([row(1), row(2)], [row(2), row(3)]).map((item) => item.id)).toEqual([1, 2, 3]);
   });
 
@@ -316,6 +316,26 @@ describe('片单与起播', () => {
     expect(meta()).toBe('· 1:00 · 竖屏 · 1/7');
     // 插进来时取的那一份就是出画时读的那一份，不再取第二次。
     expect(gets(fetcher, '/api/item?id=42')).toBe(1);
+  });
+
+  it('深链目标按流量计费时不会挂载该视频', async () => {
+    serve({ draws: [[row(1)]], details: { 42: { cost: 'metered' } } });
+    await open(42);
+    expect(player.mounted.map((entry) => entry.item.id)).toEqual([1]);
+    expect(routed()).toEqual([1]);
+  });
+
+  it('片单里已有视频时，详情仍在等待也能先挂载播放器', async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve });
+    serve({ draws: [[row(1)]], hold: new Map([[1, hold]]) });
+    try {
+      await open(1);
+      expect(current().item.id).toBe(1);
+      expect(routed()).toEqual([1]);
+    } finally {
+      await act(async () => { release() });
+    }
   });
 
   it('换条与切回都只取一次详情；每换一条交给壳写一次地址', async () => {
@@ -362,15 +382,17 @@ describe('片单与起播', () => {
 
   it('第一条出画前只露加载提示：舞台、作者标题与进度条藏着', async () => {
     const hold = pending<void>();
-    serve({ draws: [[row(1), row(2)]], hold: new Map([[1, hold.answer]]) });
+    serve({ draws: [[row(1), row(2)]] });
+    player.load.set(1, hold.answer);
     let opening!: Promise<void>;
     await act(async () => { opening = api.open(null) });
-    await until(() => !!q('[data-immerse-loader]') && !q('[data-immerse-loader]')!.hidden);
+    await until(() => player.mounted.length === 1 && !q('[data-immerse-loader]')!.hidden);
     expect(root().hasAttribute('data-idle')).toBe(true);
     expect(q('[data-immerse-loader]')!.textContent).toContain('加载中');
     expect(q('[data-immerse-loader]')!.textContent, '转圈已经在动，字不带省略号').not.toContain('…');
     expect(document.body.hasAttribute('data-immerse-open')).toBe(true);
     await hold.release();
+    player.load.delete(1);
     await act(async () => { await opening });
     expect(root().hasAttribute('data-idle')).toBe(false);
     expect(q('[data-immerse-loader]')!.hidden).toBe(true);
@@ -406,9 +428,9 @@ describe('关闭与流会话', () => {
 
   it('关掉之后在途的那一条不再挂播放器', async () => {
     const hold = pending<void>();
-    serve({ draws: [[row(1), row(2)]], hold: new Map([[1, hold.answer]]) });
+    serve({ draws: [[row(1), row(2)]], hold: new Map([[42, hold.answer]]) });
     let opening!: Promise<void>;
-    await act(async () => { opening = api.open(null) });
+    await act(async () => { opening = api.open(42) });
     await until(() => !!q('[data-immerse-loader]') && !q('[data-immerse-loader]')!.hidden);
     act(() => api.close());
     await hold.release();
@@ -427,6 +449,7 @@ describe('动作键', () => {
     const fetcher = serve({ draws: [[row(1), row(2)]] });
     queryClient.setQueryData(catalogKey('q=', 0), { pages: [grid()], pageParams: [0] });
     await open();
+    await until(() => action('标为看过').hasAttribute('aria-pressed'));
     expect(action('标为看过').getAttribute('aria-pressed')).toBe('false');
     expect(action('记一次高潮').hasAttribute('aria-pressed')).toBe(false);
     await click(action('标为看过'));
@@ -442,6 +465,7 @@ describe('动作键', () => {
     serve({ draws: [[row(1), row(2)]] });
     queryClient.setQueryData(catalogKey('q=', 0), { pages: [grid()], pageParams: [0] });
     await open();
+    await until(() => action('记一次高潮').closest('[data-immerse-action]')!.textContent === '高潮 2');
     expect(action('记一次高潮').closest('[data-immerse-action]')!.textContent).toBe('高潮 2');
     await click(action('记一次高潮'));
     await until(() => action('记一次高潮').closest('[data-immerse-action]')!.textContent === '高潮 3');
@@ -482,6 +506,7 @@ describe('动作键', () => {
   it('写失败交给壳报错，按键不卡在忙态', async () => {
     serve({ draws: [[row(1), row(2)]] });
     await open();
+    await until(() => action('标为看过').hasAttribute('aria-pressed'));
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({ error: '写不进去' }) })));
     await click(action('标为看过'));
     await until(() => host.failure.mock.calls.length === 1);
@@ -491,11 +516,15 @@ describe('动作键', () => {
 });
 
 describe('作者与标题', () => {
-  it('共演念前三位、多出来的写人数；点作者先关掉再进第一位的资料页', async () => {
-    serve({ draws: [[row(1), row(2)]], details: { 1: { performers: ['甲', '乙', '丙', '丁'] } } });
+  it('共演显示前三位和人数入口，点击署名打开首位艺人', async () => {
+    const performers = ['甲', '乙', '丙', '丁'];
+    const performer = performers.map((name, index) => ({ id: 91 + index, name, has_image: true }));
+    serve({ draws: [[row(1), row(2)]], details: { 1: { performers, entity_refs: { performer } } } });
     await open();
-    const author = q<HTMLAnchorElement>('[data-immerse-author]>a')!;
-    expect(author.textContent).toBe('甲、乙、丙 等 4 人');
+    await until(() => Boolean(q('[data-immerse-owner]')?.textContent?.trim()));
+    const author = q<HTMLButtonElement>('[data-immerse-owner]')!;
+    expect(author.textContent?.trim()).toBe('甲、乙、丙');
+    expect(q('[data-immerse-cast] button')!.textContent).toMatch(/等 4 人/);
     expect(q('[data-immerse-avatar] .ini')!.textContent).toBe('甲');
     expect(q('[data-immerse-avatar] img')!.getAttribute('src')).toBe('/entity-image?kind=performer&id=91&thumb=1');
     await click(author);
@@ -506,8 +535,9 @@ describe('作者与标题', () => {
   it('没有署名人时点作者先关掉再进「未归属」', async () => {
     serve({ draws: [[row(1), row(2)]], details: { 1: { performers: [], creator: '', entity_refs: {} } } });
     await open();
-    const author = q<HTMLAnchorElement>('[data-immerse-author]>a')!;
-    expect(author.textContent).toBe('未归属');
+    await until(() => Boolean(q('[data-immerse-owner]')?.textContent?.trim()));
+    const author = q<HTMLButtonElement>('[data-immerse-owner]')!;
+    expect(author.textContent?.trim()).toBe('未归属');
     await click(author);
     expect(host.closed).toHaveBeenCalledTimes(1);
     expect(host.openEntity).not.toHaveBeenCalled();
@@ -790,7 +820,8 @@ describe('常驻组件', () => {
     const frame = container.firstElementChild as HTMLElement;
     expect(frame.hasAttribute('data-immerse')).toBe(true);
     expect(frame.hidden, '第一次打开之前外框就在，藏着').toBe(true);
-    expect(container.querySelector('.peach-react')).toBeNull();
+    expect(frame.matches('.peach-react')).toBe(false);
+    expect(frame.querySelector(':scope > [data-immerse-overlays].peach-react')).not.toBeNull();
     expect(container.closest('.peach-react')).toBeNull();
     expect(handed!.isOpen()).toBe(false);
   });
@@ -836,10 +867,11 @@ describe('常驻组件', () => {
     expect(document.body.hasAttribute('data-immerse-open'), '卸组件不清 body 上的打开标记').toBe(true);
     expect(api.isOpen()).toBe(true);
 
-    /* 模块上的监听不随组件卸掉：方向键照旧换条（交给壳写地址），离开页面照旧按会话取消还开着的格。 */
+    /* 模块上的监听不随组件卸掉：方向键仍试切，失败后保留实际出画的地址。 */
     const first = current();
     await key('ArrowDown');
-    await until(() => routed().at(-1) === 2);
+    await until(() => host.failure.mock.calls.length === 1);
+    expect(routed()).toEqual([1]);
     await act(async () => { window.dispatchEvent(new Event('resize')) });
     await act(async () => { window.dispatchEvent(new Event('pagehide')) });
     expect(player.cancelled).toContain(first.session);
@@ -850,7 +882,7 @@ describe('常驻组件', () => {
     expect(host.closed).toHaveBeenCalledTimes(1);
     host.displayName.mockImplementation((item) => `片名 ${String(item.name)}`);
     await open();
-    expect(api.isOpen()).toBe(true);
+    expect(api.isOpen()).toBe(false);
     act(() => { expect(() => api.close()).not.toThrow() });
     expect(container.childNodes.length, '空到刷新为止，不自愈').toBe(0);
     expect(reported, '确定性抛错只报那一次').toHaveBeenCalledTimes(1);

@@ -23,6 +23,8 @@
 """
 import asyncio
 import logging
+import sqlite3
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -37,7 +39,7 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddle
 
 from . import (__version__, browser_transport, distribution, feeds, interface_text, ledger_backups, tunnel, web_contract,
                web_feeds, web_follow, web_settings)
-from . import routes_api, routes_auth, routes_configuration, routes_jav_browser, routes_media, routes_pages, routes_subtitles
+from . import routes_api, routes_auth, routes_configuration, routes_feedback, routes_jav_browser, routes_media, routes_pages, routes_subtitles
 from .buildinfo import frozen_build
 from .config import LOCATION_ROOT_DECLARATIONS, MEDIA_ROOT_DECLARATIONS, PeachSettings
 from .ffmpeg import FFmpegResolver
@@ -73,7 +75,7 @@ from .previews import (
 from .follow_secrets import credential_store_for
 from .push_discovery import PushDiscoveryService
 from .web_downloads import build_download_service
-from .web_local_access import local_client
+from .web_local_access import local_client, loopback_client
 from .sample_images import SampleCache
 from .sample_images import cache_root as sample_cache_root
 from .providers import OpenCodeGoClient, default_registry
@@ -130,6 +132,8 @@ class ResponseHeadersMiddleware:
                 kind = headers.get('content-type','').split(';',1)[0].strip().lower()
                 if kind.startswith(('image/','video/','audio/')):
                     headers.update(MEDIA_SECURITY_HEADERS)
+                if kind == 'text/html' and 'content-security-policy' not in headers:
+                    headers['Content-Security-Policy'] = "frame-ancestors 'self'"
                 if (message['status']==200 and kind=='text/html' and scope['method']=='GET'
                         and Request(scope).cookies.get('peach_media_policy')!='1'):
                     headers['Clear-Site-Data']='"cache"'
@@ -171,8 +175,9 @@ class FirstSetupSourceMiddleware:
 
 #: 启动迁移期间，需要账本的请求回 503 时带的那一句（ADR-0159）；前端认这个 code 立即查一次更新状态。
 LEDGER_MIGRATING_CODE = "api.ledger.migrating"
-#: 迁移期间照常回应、且不碰账本的两个接口：服务状态与页面顶部横幅的更新状态。
-MIGRATION_OPEN_PATHS = frozenset({"/healthz", "/api/client-updates"})
+#: 迁移期间照常回应的接口只处理服务状态与用户主动提交的反馈。
+MIGRATION_OPEN_PATHS = frozenset({"/healthz", "/api/client-updates", routes_feedback.PATH,
+                                  routes_feedback.ENVIRONMENT_PATH, routes_feedback.DIAGNOSTICS_PATH})
 
 
 class LedgerMigration:
@@ -329,17 +334,49 @@ def _restore_task_center(contract) -> None:
         LOGGER.info("task center requeued %s followup(s)", len(requeued))
 
 
-#: 开机在后台先算一遍的聚合：口味、复核、垃圾复核、关注的全部条目与筛选项各要几秒到
-#: 十几秒，都按账本版本号缓存（`WebContract.cached_until_changed`），算好一次就一直用到
-#: 账本或文件真的变了。排在前面的是每页都碰到的几份：形状名单、作品分组快照（目录、
-#: 索引、筛选项都建在它上面）、统计与搜索推荐池，重启后第一个打开页面的人不再等它们一起冷算。
+#: 首页与导航共用的聚合在休息时先准备，常用页面首次打开即可使用。
 WARM_AGGREGATES = (("/api/entity/shapes", {}), ("/api/items", {"limit": "60"}), ("/api/stats", {}),
-                   ("/api/search/recommendations", {}),
-                   ("/api/taste", {"window": "all"}), ("/api/review", {}), ("/api/ads", {}),
-                   ("/api/follow", {}))
+                   ("/api/search/recommendations", {}))
+#: 独立页面的聚合平时按需加载。资源充足时可在本机启用它们的后台预计算。
+OPTIONAL_AGGREGATES = (("/api/taste", {"window": "all"}), ("/api/review", {}),
+                       ("/api/ads", {}), ("/api/follow", {}))
 #: 关停时最多等在算的那份预热这么久（秒）：比存储卷探测的期限长一点，正常都等得到它放下连接；
 #: 等不到就不再等，免得一份卡住的预热让服务停不下来。
 WARMUP_STOP_SECONDS = 15.0
+
+
+def _idle_media_worker(state, config, resolver, stop):
+    """把闲时队列接到当前实例的媒体服务、播放活动和资料处理状态。"""
+    from .web_idle_work import IdleWork
+    from .library_processing import ProcessingBusy
+    from .loudness_background import IdleLoudness
+    from .playback_loudness import cached_video, local_video
+    from .remote_media_cache import cache_for
+    from .storage_budget import CapacityGuard
+    from .update_tasks import is_pausing
+
+    contract = state.web_contract
+    processing = ProcessingBusy(config)
+
+    def stopping():
+        return stop.is_set() or not state.ledger_background_ready
+
+    def locate(key):
+        if isinstance(key, int):
+            return local_video(state.media_engine, key)
+        return cached_video(cache_for(contract), key)
+
+    def available():
+        return (not stopping() and not is_pausing(contract.db_path) and processing.ready()
+                and resolver.ffmpeg() is not None and resolver.ffprobe() is not None)
+
+    derived = IdleWork(
+        state.loudness_queue, contract, config, state.media_engine, resolver, CapacityGuard(config),
+        idle=state.playback_loudness.background_ready, writable=lambda: _writer(state.sync),
+        stopping=stopping, aggregates=OPTIONAL_AGGREGATES, photo=state.photo_service,
+        cover=state.cover_small_thumb_service, avatar=state.entity_thumb_service, transcodes=state.transcode_service,
+    )
+    return IdleLoudness(state.loudness_queue, state.playback_loudness, locate, available, other_work=derived)
 
 
 def _prune_ledger_backups(settings: PeachSettings) -> None:
@@ -370,7 +407,7 @@ def _start_ledger_services(settings: PeachSettings, contract, services, migratio
         ledger_backups.recover(settings.db_path)
     except Exception:
         LOGGER.exception('Could not process the ledger restore marker')
-    status = inspect_database(settings.db_path)
+    status = inspect_database(settings.db_path, known_corruption=contract.database.corrupted)
     repairs = getattr(contract, 'upgrade_repairs', None)
     if status['schema'] == 'pending' and repairs is not None and repairs.available:
         from .config import MIGRATIONS_DIR
@@ -402,10 +439,16 @@ def _start_ledger_services(settings: PeachSettings, contract, services, migratio
             repairs.error = str(exc)
             LOGGER.exception('Upgrade repairs did not finish; background tasks stay stopped')
             return False
-    _restore_task_center(contract)
     from .web_job_recovery import restore
-    if contract.task_runs.enabled:
-        restore(contract)
+    try:
+        _restore_task_center(contract)
+        if contract.task_runs.enabled:
+            restore(contract)
+    except sqlite3.DatabaseError:
+        if not contract.database.corrupted:
+            raise
+        LOGGER.warning("Database damaged; background tasks stay stopped until the ledger is restored")
+        return False
     for service in services:
         service.start()
     return True
@@ -433,7 +476,9 @@ async def _warm_ledger_aggregates(ledger_ready: bool, contract, stopping: asynci
     """走和真实请求同一条分派，缓存键一致，页面第一次打开就是现成的。"""
     if not ledger_ready:
         return
-    for path, args in WARM_AGGREGATES:
+    from . import background_work
+    optional = await asyncio.to_thread(background_work.enabled, contract.follow_state_root)
+    for path, args in WARM_AGGREGATES + (OPTIONAL_AGGREGATES if optional else ()):
         if stopping.is_set():
             return
         try:
@@ -450,6 +495,47 @@ async def _stop_warmup(warmup: asyncio.Task) -> None:
     except TimeoutError:
         LOGGER.warning("Aggregate warmup still running after %ss at shutdown; not waiting for it",
                        WARMUP_STOP_SECONDS)
+
+
+async def _activate_startup_ledger(activation, configured: bool) -> bool:
+    from . import startup_diagnostics
+
+    with startup_diagnostics.stage("activate_ledger") as outcome:
+        ready = await activation.start()
+        if configured and not ready:
+            outcome("unavailable")
+    return ready
+
+
+async def _record_startup_mounts(monitor: MountReachability) -> None:
+    from . import startup_diagnostics
+
+    # 后台探测有结果后再留记录，网页启动无需等待挂载。
+    deadline = time.monotonic() + monitor.timeout + monitor.retry_delay + 1
+    while True:
+        counts = monitor.status_counts()
+        if not counts.get("checking") or time.monotonic() >= deadline:
+            await asyncio.to_thread(startup_diagnostics.mount_results, counts)
+            return
+        await asyncio.sleep(0.25)
+
+
+def _start_mount_monitor(monitor: MountReachability) -> asyncio.Task | None:
+    from . import startup_diagnostics
+
+    with startup_diagnostics.stage("mount_monitor"):
+        monitor.start()
+    return asyncio.create_task(_record_startup_mounts(monitor)) if startup_diagnostics.active() else None
+
+
+async def _stop_startup_mount_report(report: asyncio.Task | None) -> None:
+    if report is None:
+        return
+    report.cancel()
+    try:
+        await report
+    except asyncio.CancelledError:
+        pass
 
 
 def _server_error_headers(request: Request, error: Exception, status_code=500):
@@ -579,20 +665,70 @@ class _LedgerActivation:
             await self.task
 
 
-def _readiness_response(app, settings):
-    """`/healthz?ready=1`：迁移进行中直接报未就绪，不碰账本；其余照 `health.readiness` 核对。"""
-    from .health import readiness
+def _health_payload(request, settings, resolver, browser_transport, *, details: bool) -> dict:
+    app = request.app
+    sync = app.state.sync
+    mdns = app.state.mdns
+    # 不探测共享目录或迁移数据库；健康检查必须无副作用。启动迁移期间不碰账本。
+    ffmpeg = resolver.ffmpeg()
+    read_only = bool(sync is not None and sync.read_only)
+    tunnel_state = app.state.tunnel.snapshot()
+    from .diagnostics import health_components
     migration = app.state.ledger_migration
-    deferred = getattr(app.state, 'ledger_background_deferred', False)
-    result = readiness(settings, background_ready=None if deferred else getattr(app.state, "ledger_background_ready", None),
-                       migrating=migration.running)
-    result.update(background_deferred=deferred, ledger_migration=migration.payload())
+    mounts = app.state.mount_reachability.summary()
+    corrupted = app.state.database.corrupted
+    repairs = getattr(app.state, "upgrade_repairs", None)
+    components = health_components(settings, mounts, migrating=migration.running, known_corruption=corrupted)
+    return {"ok": True, "service": "peach-api", "version": __version__,
+            "checks": components if details else {
+                key: {"status": value["status"]} for key, value in components.items()
+            },
+            # 打包这份代码的提交。源码运行时是 null：跑的就是检出本身。
+            "build_commit": BUILD.commit if BUILD else None,
+            # 这台机器跑过 `peach init` 没有。未配置时服务照常起，只是没有数据。
+            "configured": settings.configured,
+            # 这次请求的发起方能不能改这台机器的配置（独立包、回环地址）。它随调用方
+            # 变化，只决定管理菜单里「配置」显不显示；拒绝写入的判定在端点自己那里。
+            "configurable": routes_configuration.configurable(request),
+            "db": _database_field(settings, migration, corrupted),
+            "ledger_migration": migration.payload() if details else {"state": migration.state},
+            "ffmpeg": ffmpeg.source if ffmpeg else "unavailable",
+            "mdns": mdns.status if mdns is not None else "disabled",
+            "mdns_backend": mdns.backend if mdns is not None else None,
+            "ledger_sync": sync.status if sync is not None else "disabled",
+            "ledger_read_only": read_only,
+            **_read_only_fields(sync, read_only, details=details),
+            "scheme": "https" if settings.tls_enabled else "http",
+            # 采集用的浏览器窗口正等着人点验证的站，供排查时看一眼；窗口本身就是提醒，不另弹通知（ADR-0065）。
+            **({
+                "media_mounts": mounts,
+                "media_capacity_paused": bool(repairs and repairs.media_paused()),
+                "mdns_service": mdns.name if mdns is not None else None,
+                "mdns_service_host": mdns.hostname if mdns is not None else None,
+                "mdns_address": mdns.address if mdns is not None else None,
+                "mdns_ipv6_addresses": list(getattr(mdns, "ipv6_addresses", ())),
+                "ledger_writer_origin": settings.review_writer_origin if read_only else None,
+                "attention": browser_transport.attention(),
+            } if details else {}),
+            # 健康检查可能被公网探针访问，不能在这里回传随机 Tunnel URL。
+            "tunnel": {"enabled": settings.tunnel_enabled, "state": tunnel_state.state},
+    }
+
+
+def _readiness_response(app, settings, *, details: bool):
+    """`/healthz?ready=1`：迁移进行中直接报未就绪，不碰账本；其余照 `health.readiness` 核对。"""
+    from .health import app_readiness
+    result = app_readiness(app, settings)
+    if details:
+        result["ledger_migration"] = app.state.ledger_migration.payload()
     return JSONResponse(result, status_code=200 if result["ready"] else 503, headers={"Cache-Control": "no-store"})
 
 
-def _database_field(settings, migration: LedgerMigration) -> str:
+def _database_field(settings, migration: LedgerMigration, corrupted: bool) -> str:
     from .health import database_status
-    return "migrating" if migration.running else database_status(settings.db_path)
+    if migration.running:
+        return "migrating"
+    return "corrupt" if corrupted else database_status(settings.db_path)
 
 
 def _configure_capacity_guard(settings, contract, services):
@@ -606,13 +742,14 @@ def _configure_capacity_guard(settings, contract, services):
         service.capacity_guard = guard
 
 
-def _read_only_fields(sync, read_only: bool) -> dict:
+def _read_only_fields(sync, read_only: bool, *, details: bool) -> dict:
     """健康检查里的只读说明：zh-CN 原文给旧页面，旁边是同一句的 code 与参数（ADR-0159），页面按界面语言显示。"""
     if not read_only:
         return {"ledger_read_only_message": None, "ledger_read_only_message_code": None,
                 "ledger_read_only_message_params": None}
-    phrase = sync.read_only_phrase
-    return {"ledger_read_only_message": sync.read_only_message, "ledger_read_only_message_code": phrase["code"],
+    phrase = sync.read_only_phrase if details else {"code": "labels.sync.readOnlyOtherMachine"}
+    message = sync.read_only_message if details else interface_text.text(f"server:{phrase['code']}")
+    return {"ledger_read_only_message": message, "ledger_read_only_message_code": phrase["code"],
             "ledger_read_only_message_params": phrase.get("params", {})}
 
 
@@ -650,6 +787,7 @@ def create_app(
     repository = LedgerRepository(database)
     from .mount_reachability import source_roots
     mount_reachability = MountReachability(source_roots())
+    contract.mount_reachability = mount_reachability
     from .network_reachability import NetworkReachability
     from .web_library_processing import retry_after_network_recovery
     network_reachability = NetworkReachability(
@@ -685,6 +823,10 @@ def create_app(
                                                     edge=COVER_SMALL_THUMB_EDGE,
                                                     quality=COVER_SMALL_THUMB_QUALITY)
     transcode_service = TranscodeService(resolver, settings.transcode_root, state_root=settings.follow_state_root)
+    from .loudness_background import LoudnessQueue
+    from .playback_loudness import PlaybackLoudness
+    playback_loudness = PlaybackLoudness(resolver, settings.follow_state_root / "playback-loudness-v1")
+    loudness_queue = LoudnessQueue(settings.db_path)
     header_repairs = HeaderRepairStore(settings.transcode_root, resolver, runs=contract.task_runs)
     # 分片计划按会话记住（`SessionPlans`），这里只跑没记过的那一次；一次可能要等 ffprobe，
     # 两个线程时两部探不动的片子就让所有会话的分片排队。
@@ -733,9 +875,9 @@ def create_app(
         after_ingest=lambda task: enqueue_download_postprocess(contract, task))
     contract.downloads = downloads
     from .jav_browser import JavBrowser
-    from .web_resource_search import q_resource_search
+    from .web_resource_search import auto_resource_search
     from .jav_editions import EditionProbe
-    jav_browser = JavBrowser(contract, search=q_resource_search,
+    jav_browser = JavBrowser(contract, search=auto_resource_search,
                              edition_probe=EditionProbe(contract.follow_secrets_root))
     contract.follow_scheduler = follow_scheduler
     # 订阅源拉取（ADR-0042）用同一个调度实现，只换 job id、状态文件与默认间隔。
@@ -763,7 +905,7 @@ def create_app(
     contract.task_runs.enabled = (
         (sync is None or not sync.read_only) and contract.task_runs.available())
     from .library_sharing import Service as LibrarySharing
-    from . import settings_file
+    from . import product_usage, settings_file
     sharing = LibrarySharing(settings_file.active(), contract)
     from .seed_sharing import Service as SeedSharing
     seed_sharing = SeedSharing(settings_file.active(), contract)
@@ -796,6 +938,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        from . import startup_diagnostics
+
         # asyncio 异常处理器由 `listening.serve` 装在 uvicorn 的事件循环上：它要拿着 uvicorn
         # 的 Server，才能在监听被标准库关掉后重新监听。
         # 握手要等 cloudflared 连上边缘，断网时会等满 `wait_timeout`；放在后台，本机访问
@@ -805,24 +949,38 @@ def create_app(
                     follow_backfill, _app.state.cover_repair)
         activation = _LedgerActivation(_app, settings, contract, services, automatic_updates, sharing)
         _app.state.ledger_activation = activation
-        ledger_ready = await activation.start()
+        ledger_ready = await _activate_startup_ledger(activation, settings.configured)
+        mount_report = None
         if settings.configured:
-            mount_reachability.start()
+            mount_report = _start_mount_monitor(mount_reachability)
             # javdb 的节拍和独立采集脚本共用数据根里的同一个文件，两边同时跑也不超过它的速率上限。
             from .library_processing import share_source_limits
             share_source_limits(settings.follow_state_root)
         warmup = asyncio.create_task(warm_startup_entries())
         aggregate_stop = asyncio.Event()
         aggregate_warmup = asyncio.create_task(_warm_ledger_aggregates(ledger_ready, contract, aggregate_stop))
+        loudness_stop = asyncio.Event()
+        idle_loudness = _idle_media_worker(_app.state, settings_file.active(), resolver, loudness_stop)
+        loudness_work = asyncio.create_task(idle_loudness.run(loudness_stop))
         if mdns is not None:
             try:
-                await asyncio.to_thread(mdns.start)
+                with startup_diagnostics.stage("mdns"):
+                    await asyncio.to_thread(mdns.start)
             except Exception:
                 mdns.status = "unavailable"
                 logging.getLogger(__name__).exception("mDNS publication failed")
+        resource_sampling = asyncio.create_task(_app.state.runtime_diagnostics.run())
+        usage_reporting = asyncio.create_task(product_usage.run(settings_file.active()))
         try:
             yield
         finally:
+            loudness_stop.set()
+            await loudness_work
+            await asyncio.to_thread(playback_loudness.close)
+            resource_sampling.cancel()
+            usage_reporting.cancel()
+            await asyncio.gather(usage_reporting, return_exceptions=True)
+            await _stop_startup_mount_report(mount_report)
             # 外部播放器的最后一段观看要赶在账本收尾前落下。
             await asyncio.to_thread(_app.state.playback_trackers.stop)
             await activation.stop()
@@ -873,6 +1031,8 @@ def create_app(
     app.state.settings = settings
     app.state.database = database
     app.state.ledger_migration = LedgerMigration()
+    from .runtime_diagnostics import MediaDeliveryTimings, RuntimeDiagnostics
+    app.state.runtime_diagnostics = RuntimeDiagnostics()
     app.state.web_contract = contract
     app.state.library_sharing = sharing
     app.state.seed_sharing = seed_sharing
@@ -887,6 +1047,8 @@ def create_app(
     app.state.cover_thumb_service = cover_thumb_service
     app.state.cover_small_thumb_service = cover_small_thumb_service
     app.state.transcode_service = transcode_service
+    app.state.playback_loudness = playback_loudness
+    app.state.loudness_queue = loudness_queue
     app.state.header_repairs = header_repairs
     app.state.hls_plan_executor = hls_plan_executor
     from .segments import SessionPlans
@@ -995,6 +1157,7 @@ def create_app(
     app.add_middleware(LedgerMigrationGate)
     app.add_middleware(FirstSetupSourceMiddleware)
     app.add_middleware(ResponseHeadersMiddleware)
+    app.add_middleware(MediaDeliveryTimings, diagnostics=app.state.runtime_diagnostics)
 
     # JSON 契约、页面脚本与样式是仅有的几类大文本响应，压下去省的字节最多：
     # `/api/items`、主界面 bundle 与样式都通过内容类型选择压缩。
@@ -1011,50 +1174,17 @@ def create_app(
     # 都显式声明了 GET+HEAD，只有这个漏了，HEAD 会拿到 405。
     @app.api_route("/healthz", methods=["GET", "HEAD"])
     def healthz(request: Request, ready: bool = False):
+        details = loopback_client(request) or routes_auth.authenticated_client(request)
         if ready:
-            return _readiness_response(request.app, settings)
-        # 不探测共享目录或迁移数据库；健康检查必须无副作用。启动迁移期间不碰账本。
-        ffmpeg = resolver.ffmpeg()
-        read_only = bool(sync is not None and sync.read_only)
-        tunnel_state = tunnel_manager.snapshot()
-        from .diagnostics import health_components
-        migration = app.state.ledger_migration
-        components = health_components(settings, app.state.mount_reachability.summary(), migrating=migration.running)
-        return {"ok": True, "service": "peach-api", "version": __version__,
-                "checks": components,
-                # 打包这份代码的提交。源码运行时是 null：跑的就是检出本身。
-                "build_commit": BUILD.commit if BUILD else None,
-                # 这台机器跑过 `peach init` 没有。未配置时服务照常起，只是没有数据。
-                "configured": settings.configured,
-                # 这次请求的发起方能不能改这台机器的配置（独立包、回环地址）。它随调用方
-                # 变化，只决定管理菜单里「配置」显不显示；拒绝写入的判定在端点自己那里。
-                "configurable": routes_configuration.configurable(request),
-                "db": _database_field(settings, migration),
-                "ledger_migration": migration.payload(),
-                "ffmpeg": ffmpeg.source if ffmpeg else "unavailable",
-                "media_mounts": app.state.mount_reachability.summary(),
-                "mdns": mdns.status if mdns is not None else "disabled",
-                "mdns_backend": mdns.backend if mdns is not None else None,
-                "mdns_service": mdns.name if mdns is not None else None,
-                "mdns_service_host": mdns.hostname if mdns is not None else None,
-                "mdns_address": mdns.address if mdns is not None else None,
-                "mdns_ipv6_addresses": list(getattr(mdns, "ipv6_addresses", ())),
-                "ledger_sync": sync.status if sync is not None else "disabled",
-                "ledger_read_only": read_only,
-                **_read_only_fields(sync, read_only),
-                "ledger_writer_origin": settings.review_writer_origin if read_only else None,
-                "scheme": "https" if settings.tls_enabled else "http",
-                # 采集用的浏览器窗口正等着人点验证的站，供排查时看一眼；窗口本身就是提醒，不另弹通知（ADR-0065）。
-                "attention": browser_transport.attention(),
-                # 健康检查可能被公网探针访问，不能在这里回传随机 Tunnel URL。
-                "tunnel": {"enabled": settings.tunnel_enabled, "state": tunnel_state.state},
-        }
+            return _readiness_response(request.app, settings, details=details)
+        return _health_payload(request, settings, resolver, browser_transport, details=details)
 
     # 顺序即契约：catch-all 最后。`routes_media` 里有 `/api/stream-plan` 与
     # `/api/stream-cancel` 两条具名 API，所以它也要排在 `routes_api` 之前。
     app.include_router(routes_auth.router)
     app.include_router(routes_pages.router)
     app.include_router(routes_configuration.router)
+    app.include_router(routes_feedback.router)
     app.include_router(routes_jav_browser.create_router(routes_configuration.local_only))
     app.state.local_only = routes_configuration.local_only
     app.include_router(routes_media.router)

@@ -1113,7 +1113,7 @@ class HarvestTests(unittest.TestCase):
         self.assertGreater(float(row["content_aspect"]),
                            MODULE.link_marks.MAX_CONTENT_ASPECT,
                            "内容比照记：那个数就是「这枚其实是字标」的提示")
-        self.assertIn("方形标识未取得，装的是字标", row["evidence"])
+        self.assertIn("没有可用的方形标识", row["evidence"])
 
     def run_wordmark_harvest(self, targets=None, links=None, fetch=None):
         original = MODULE.site_icons.best_mark
@@ -1763,7 +1763,7 @@ class StudioLinkTests(unittest.TestCase):
         self.assertEqual(MODULE.studio_links(self.connection)["Fitch"], [])
 
     def test_a_platform_keeps_its_catalog_link_as_an_icon_source(self):
-        """发行平台按 `docs/SOURCING.md` 不登记 official——它不是厂牌，没有厂牌官网。
+        """发行平台按 `docs/zh-CN/dev/IDENTITY.md`「谁算创作者」不登记 official——它不是厂牌，没有厂牌官网。
 
         可它照样占着筛选片和卡片徽标那几个位置。只认 official 的话，FC2-PPV 会在复核件上
         记成「无官网链接」，看起来像漏采，其实是查都没查。

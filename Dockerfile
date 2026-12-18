@@ -1,6 +1,26 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/astral-sh/uv:0.13.8 AS uv
-FROM python:3.15.2-slim-trixie AS build
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
+FROM scratch AS cloudflared-amd64
+ADD --chmod=755 --checksum=sha256:53b7a7a5420d188758d24341294acb0d1bca54296548ac05e38811a694ac6134 \
+    https://github.com/cloudflare/cloudflared/releases/download/2026.9.0/cloudflared-linux-amd64 /cloudflared
+FROM scratch AS cloudflared-arm64
+ADD --chmod=755 --checksum=sha256:98aca3173f73248fad6180fc75dade2d186a6e54fa807e088108cb4345de8efe \
+    https://github.com/cloudflare/cloudflared/releases/download/2026.9.0/cloudflared-linux-arm64 /cloudflared
+FROM cloudflared-${TARGETARCH} AS cloudflared
+ADD --chmod=644 --checksum=sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd \
+    https://raw.githubusercontent.com/cloudflare/cloudflared/2026.9.0/LICENSE /LICENSE
+
+FROM python:3.15.2-slim-trixie AS python-base
+FROM python-base AS untrunc-build
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential nasm pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/build_untrunc_linux.sh scripts/fetch_untrunc_sources.py scripts/fetch_ffmpeg_sources.py scripts/untrunc-sources.json ./scripts/
+COPY src/peach/__init__.py src/peach/user_agent.py ./src/peach/
+COPY LICENSE ./
+RUN bash scripts/build_untrunc_linux.sh /build/output
+
+FROM python-base AS build
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
@@ -26,15 +46,20 @@ RUN .venv/bin/python -X utf8 scripts/build_amane_runtime.py --kind python \
     --destination /app/amane-runtime --work /app/build/amane-runtime
 # 公开 DSN 写进 wheel 的资源目录；发行流水线传 PEACH_REQUIRE_REPORTING=1，缺失时构建失败。
 ARG PEACH_SENTRY_DSN="" PEACH_LIBRARY_SENTRY_DSN="" PEACH_REQUIRE_REPORTING=""
+ARG POSTHOG_PROJECT_TOKEN="" POSTHOG_HOST=""
 RUN target="$(.venv/bin/python -c 'import pathlib, peach; print(pathlib.Path(peach.__file__).parent / "_resources" / "sentry.json")')" \
     && .venv/bin/python scripts/write_reporting_config.py --output "$target" ${PEACH_REQUIRE_REPORTING:+--require}
 
-FROM python:3.15.2-slim-trixie AS runtime
+FROM python-base AS runtime
 LABEL org.opencontainers.image.title="Peach" \
       org.opencontainers.image.source="https://github.com/peach-mitao/peach" \
-      org.opencontainers.image.documentation="https://github.com/peach-mitao/peach/blob/master/docs/DOCKER.md" \
+      org.opencontainers.image.documentation="https://github.com/peach-mitao/peach/blob/master/docs/deploy/DOCKER.md" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 # amane 独立环境在构建阶段准备，空数据卷可直接调用。
+COPY --from=cloudflared /cloudflared /usr/local/bin/cloudflared
+COPY --from=cloudflared /LICENSE /usr/local/share/doc/cloudflared/LICENSE
+COPY --from=untrunc-build /build/output/untrunc /usr/local/bin/untrunc
+COPY --from=untrunc-build /build/output/doc /usr/local/share/doc/untrunc
 # Intel iHD 驱动 Debian 只出 amd64 包；arm64 镜像只带 Mesa VAAPI。
 RUN intel=""; if [ "$(dpkg --print-architecture)" = amd64 ]; then intel="intel-media-va-driver=25.2.3+dfsg1-1"; fi     && apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl ca-certificates mesa-va-drivers vainfo $intel \
     && rm -rf /var/lib/apt/lists/* \
@@ -111,7 +136,7 @@ CMD ["python", "-m", "peach.server"]
 FROM runtime AS browser
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium=156.0.8078.79-1~deb13u1 chromium-sandbox=156.0.8078.79-1~deb13u1 \
+    chromium=156.0.8078.149-1~deb13u1 chromium-sandbox=156.0.8078.149-1~deb13u1 \
     xvfb=2:21.1.16-1.3+deb13u4 openbox=3.6.1-12+b2 x11vnc=0.9.17-1 \
     novnc=1:1.6.0-2 websockify=0.12.0+dfsg1-4+b1 fonts-noto-cjk=1:20240730+repack1-1 \
     && rm -rf /var/lib/apt/lists/* \

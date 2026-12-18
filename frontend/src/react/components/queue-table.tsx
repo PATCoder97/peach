@@ -1,5 +1,5 @@
 /* 处理队列页（垃圾文件、高清版）的列表版式：首页列表那一副（`../catalog-grid/catalog-list-page.tsx`）——
- * 上方工具条的「显示列」「重置列宽」与排序下拉，可拖宽的列、可点的排序列头、外框与「缩略图＋名字」那一格，
+ * 上方工具条的「显示列」「列布局」与排序下拉，可拖动和调整宽度的表头、外框与「缩略图＋名字」那一格，
  * 有哪几列在 `../../queue-columns.ts`（壳的首屏骨架读同一份），各页只给单元格；列宽与显示哪几列按页记在本机。
  *
  * 队列一次取齐，不分页、不在服务端排序：排序下拉、列头与浮层上的排序键是同一份（`./queue-sort.ts`），
@@ -15,8 +15,10 @@ import { DataTableFrame } from './data-table-frame';
 import { ColumnFilterChips } from './column-filter-chips';
 import { DataTableSort } from './table-controls';
 import { TableColumnControls, TableColumnResizer } from './table-column-controls';
+import { TableToolbar } from './table-toolbar';
 import { useTablePreferences, type TableColumnSpec } from './table-column-preferences';
 import { QUEUE_COLUMNS, queueTableKeys, type QueueTablePage } from '../../queue-columns';
+import { orderTableColumns } from '../../table-column-order';
 import { useLibraryTints } from './library-tint';
 import { t } from '../../i18n';
 import { useTableFilters, type TableFilter, type RemoteTableFilters } from './use-table-filters';
@@ -42,17 +44,19 @@ export function QueueFilterChips({ table, filters, onChange, valueLabel }: {
 }
 
 export function QueueTable<T extends { id: number; library_id?: unknown }>({
-  table, label, items, cells, selected, selecting, sort, rowLabel, onPick, onPickAll, filters, filterColumns = {}, busy = false, contextOperations,
+  table, label, search, items, cells, selected, selecting, sort, rowLabel, onPick, onPickAll, onRectangle, filters, filterColumns = {}, busy = false, contextOperations, empty,
 }: {
   table: QueueTablePage;
   /** 每一列的单元格，键是 `QUEUE_COLUMNS` 里那一列的 id。 */
   cells: Record<string, (item: T) => ReactNode>;
-  label: string; items: readonly T[]; selected: ReadonlySet<number>; selecting: boolean;
+  search: ReactNode; label: string; items: readonly T[]; selected: ReadonlySet<number>; selecting: boolean;
   sort: { options: { id: string; label: string }[]; sorting: SortingState; onChange(next: SortingState): void };
   rowLabel(item: T): string; onPick(item: T, on: boolean): void; onPickAll(on: boolean): void;
+  onRectangle?(ids: number[], add: boolean): void;
   filters?: RemoteTableFilters;
   filterColumns?: Record<string, TableFilter<T>>;
   busy?: boolean;
+  empty?: ReactNode;
   contextOperations?(item: T): WorkContextOperation[];
 }) {
   const libraryOptions = useLibraryFilterOptions();
@@ -70,7 +74,7 @@ export function QueueTable<T extends { id: number; library_id?: unknown }>({
   ], [columns]);
   const preferences = useTablePreferences(`queue-${table}`, specs, queueTableKeys(table));
   const tints = useLibraryTints();
-  const shown = columns.filter((column) => preferences.visibility[column.id] !== false);
+  const shown = orderTableColumns(columns, preferences.columnOrder).filter(column => preferences.visibility[column.id] !== false);
   const picked = items.filter((item) => selected.has(item.id)).length;
   const current = sort.sorting[0];
   const library = (item: T) => {
@@ -80,27 +84,28 @@ export function QueueTable<T extends { id: number; library_id?: unknown }>({
   const byId = (key: string) => items.find((item) => String(item.id) === key);
   const context = useRowWorkContext(byId, busy ? undefined : contextOperations);
   return (
-    <div data-catalog-view-mode="list" data-catalog-table="" data-queue-table="" aria-busy={busy || undefined} className="flex min-w-0 flex-col gap-4"
+    <div data-catalog-view-mode="list" data-table-surface="" data-catalog-table="" data-queue-table="" aria-busy={busy || undefined} className="flex min-w-0 flex-col gap-4"
       onKeyDown={context.onKeyDown}>
       {context.menu}
-      <div className="flex flex-wrap justify-end gap-2" role="toolbar" aria-label={label}>
+      <TableToolbar responsive heading={label} search={search} label={label}>
         <div data-toolbar-actions="">
           <TableColumnControls preferences={preferences} label={label} />
           <DataTableSort label={label} options={sort.options} sorting={sort.sorting} onChange={sort.onChange} />
         </div>
-      </div>
+      </TableToolbar>
       <DataTableFrame preferences={preferences}
+        rectangleSelecting={selecting} onRectangle={!busy && items.length && onRectangle ? (keys, add) => onRectangle(keys.map(Number), add) : undefined}
         onRowClick={selecting ? (key) => { const item = byId(key); if (item) onPick(item, !selected.has(item.id)) } : undefined}>
-        <Table aria-label={label} size="sm"
+        <Table aria-label={label}
           sortDescriptor={current ? { column: current.id, direction: current.desc ? 'descending' : 'ascending' } : undefined}
           onSortChange={(next) => sort.onChange([{ id: String(next.column), desc: next.direction === 'descending' }])}>
           <TableHeader>
             {selecting ? <TableColumn id="select" {...preferences.columnProps('select')}>
-              <Checkbox slot={null} aria-label={label} isSelected={picked > 0 && picked === items.length}
+              <Checkbox data-table-selection="" slot={null} aria-label={label} isSelected={picked > 0 && picked === items.length}
                 isDisabled={busy} isIndeterminate={picked > 0 && picked < items.length} onChange={onPickAll} />
             </TableColumn> : null}
-            {shown.map((column, index) => (
-              <TableColumn key={column.id} id={column.id} isRowHeader={index === 0} allowsSorting={!!column.sortable}
+            {shown.map((column) => (
+              <TableColumn key={column.id} id={column.id} isRowHeader={column.id === 'name'} allowsSorting={!!column.sortable}
                 {...preferences.columnProps(column.id)}>
                 {({ sortDirection }) => <>
                   <span className="flex items-center gap-0.5">
@@ -113,12 +118,13 @@ export function QueueTable<T extends { id: number; library_id?: unknown }>({
             ))}
             <TableColumn id="remaining-space" aria-label={t('catalog:catalogList.rowSpacer')} data-table-space="" width={preferences.spaceWidth} minWidth={0} />
           </TableHeader>
-          <TableBody renderEmptyState={() => busy ? null : t('shell:dataTable.empty')}>
+          <TableBody renderEmptyState={() => busy ? null : empty ?? t('shell:dataTable.empty')}>
             {(busy ? [] : filtered.items).map((item) => (
               <TableRow key={item.id} id={String(item.id)} data-id={item.id} data-catalog-row="" data-library={library(item)}
                 data-board-selected={selected.has(item.id) || undefined} data-work-context-row={contextOperations ? item.id : undefined}
+                {...(selecting ? undefined : context.touchProps)}
                 onContextMenu={context.onContextMenu ? event => context.onContextMenu?.(event, item, String(item.id)) : undefined}>
-                {selecting ? <TableCell><Checkbox slot={null} aria-label={rowLabel(item)} isSelected={selected.has(item.id)}
+                {selecting ? <TableCell><Checkbox data-table-selection="" slot={null} aria-label={rowLabel(item)} isSelected={selected.has(item.id)}
                   onChange={(on) => onPick(item, on)} /></TableCell> : null}
                 {shown.map((column) => <TableCell key={column.id}>{cells[column.id]?.(item)}</TableCell>)}
                 <TableCell data-table-space="" />
@@ -136,11 +142,11 @@ export function QueueTable<T extends { id: number; library_id?: unknown }>({
 export function QueueIdentity({ picture, name, title, onOpen }: { picture: ReactNode; name: string; title?: string; onOpen?(): void }) {
   return (
     <div data-list-identity="">
-      <button type="button" data-list-open="" tabIndex={-1} aria-hidden="true" onClick={onOpen}>
+      <button type="button" data-list-open="" data-rectangle-trigger="" tabIndex={-1} aria-hidden="true" onClick={onOpen}>
         <span data-list-picture="">{picture}</span>
       </button>
       <span data-list-text="">
-        <button type="button" data-list-name="" title={title ?? name} onClick={onOpen}>{name}</button>
+        <button type="button" data-list-name="" data-rectangle-trigger="" title={title ?? name} onClick={onOpen}>{name}</button>
       </span>
     </div>
   );

@@ -92,6 +92,26 @@ it.each([
   expect(host.querySelector('[data-download-title-full]')?.textContent).toBe(expected);
 });
 
+it('从对账告警进入时只请求受影响的下载，无法取消的任务也显示恢复原因', async () => {
+  const before = location.href;
+  history.replaceState(null, '', '/tasks?downloads=reconciliation&edit#cloudDownloads');
+  try {
+    const { calls } = serve(snapshot({ tasks: [task({ cancellable: false, failure_detail: '等待服务恢复' })] }));
+    const host = await show();
+    expect(calls.some(([url]) => new URL(url, location.href).searchParams.get('reconciliation') === '1')).toBe(true);
+    // 对账模式先画出标题再等列表，`show` 只等到前者；恢复原因要等列表落地。
+    await vi.waitFor(async () => {
+      await settle();
+      expect(host.textContent).toContain('等待服务恢复');
+    });
+    const all = host.querySelector<HTMLAnchorElement>('a[href*="cloudDownloads"]')!;
+    expect(new URL(all.href).searchParams.has('edit')).toBe(true);
+    expect(new URL(all.href).searchParams.has('downloads')).toBe(false);
+  } finally {
+    history.replaceState(null, '', before);
+  }
+});
+
 it('入库资料随轮询补上本机封面和女优头像，不发起来源取图', async () => {
   const shown = snapshot({ tasks: [task()] });
   const { calls } = serve(shown);
@@ -170,12 +190,12 @@ it('网盘空间不足时整段顶部给一条渠道提示，说明浏览器添�
   expect(host.querySelector('[data-download-state=failed]')?.textContent).toContain('网盘空间不足：扩容或清理网盘空间后再提交');
 });
 
-it('网盘配置失效的渠道提示按错误显示', async () => {
-  serve(snapshot({ tasks: [task({ id: 5, state: 'failed', failure: 'config', cancellable: false, resubmittable: true,
-    failure_label: '配置或登录有误', failure_detail: '还没有填 CloudDrive2 的 API 令牌' })],
+it('没有下载记录时也显示配置失效的渠道错误', async () => {
+  serve(snapshot({ tasks: [],
   channel_alerts: [{ provider: '115', provider_label: '115', failure: 'config', message: '还没有填 CloudDrive2 的 API 令牌',
     message_code: 'errors.downloadsClouddrive.tokenMissing', message_params: {}, since: '2026-11-13T00:00:00+00:00' }] }));
   const host = await show();
+  expect(host.querySelector('#cloudDownloads')).not.toBeNull();
   expect(host.querySelector('[role=note]')).toBeNull();
   expect(host.querySelector('[role=alert]')?.textContent).toContain('115：配置或登录有误');
 });

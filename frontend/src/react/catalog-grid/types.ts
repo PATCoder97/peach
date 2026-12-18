@@ -3,8 +3,9 @@
 
 import type { FaceRef } from '@peach/card-art';
 import type { TextPart } from '../../core/server-text';
+import type { EmptyStateContent } from '../components/empty-state';
 /** 卡片署名行上一个实体的引用：头像取图与取景都从这里来。 */
-export interface MediaEntityRef extends FaceRef { id: number }
+export interface MediaEntityRef extends FaceRef { id: number; name?: string }
 
 /** `/api/items` 的一条。只列卡片读到的字段，其余原样带着，壳的缓存要的是整条。 */
 export interface MediaItem {
@@ -109,6 +110,7 @@ export interface MediaCardActions {
   toggleTag(tag: string): void;
   /** 切换一张的选中；`range` 是按住 Shift 连选。 */
   toggleSelection(id: number, range: boolean): void;
+  selectCardRectangle?(ids: number[], add: boolean): void;
   /** 切换稍后看。写 ledger；成功与撤销都把新值回给 `onChange`，失败由壳报。 */
   watchLater(item: MediaItem, onChange: (on: boolean) => void): Promise<void>;
   /** 设置星级；成功与撤销回传服务端评分，忙态和原位错误由调用方呈现。 */
@@ -165,8 +167,8 @@ export interface CatalogGridProps {
   onCount?(total: number, shown: number): void;
   /** 首屏取数失败：没有读数可报，壳据此把筛选条那条读数微光收起。 */
   onCountFailed?(): void;
-  /** 空态 HTML。`libraryEmpty` 是整个馆藏都还没有作品。 */
-  emptyHtml?(state: { trash: boolean; libraryEmpty: boolean }): string;
+  /** 空态：回收站、馆藏全空、筛选无结果各一份数据，由网格画成 `EmptyStateView`。`libraryEmpty` 是整个馆藏都还没有作品。 */
+  empty?(state: { trash: boolean; libraryEmpty: boolean }): EmptyStateContent | null;
   /** 此刻能不能自动续页：管理区或索引页盖在目录上时不续。 */
   canLoadMore?(): boolean;
 
