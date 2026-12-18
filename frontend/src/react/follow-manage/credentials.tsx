@@ -11,11 +11,16 @@ import { Chip } from '@/components/base/badges/chip';
 import { Input } from '@/components/base/input/input';
 
 import { errorMessage } from '../../api';
-import { rememberShape } from '../../configuration-skeleton';
+import { rememberedShape, rememberShape } from '../../configuration-skeleton';
 import { cardClass } from '../components/card';
 import { EmptyState } from '../components/empty-state';
+import { StatusCount } from '../components/status-count';
 import { Note } from '../components/note';
 import { PathLine } from '../components/path-line';
+import {
+  ManualSourceLogin, SourceBrowserLoginButton, SourceBrowserLoginStatus, sourceBrowserLoginUrl, useSourceBrowserLogin,
+} from '../components/source-browser-login';
+import { FOLLOW_CREDENTIALS_KEY as FOLLOW_FEED_CREDENTIALS_KEY } from '../follow-feed/follow-feed';
 import { queryClient } from '../query';
 import { busyProps } from '../settings/use-action';
 import { Disclosure, ErrorText, ExternalLink, Help, Section, Stack } from '../settings/section';
@@ -30,6 +35,7 @@ import { joinList, t } from '../../i18n';
 
 const CLEAR_BODY = t('follow:sourceCredentials.clearBody');
 const WORLD_READABLE = t('follow:sourceCredentials.worldReadable');
+const REFRESH_CREDENTIALS = [FOLLOW_CREDENTIALS_KEY, FOLLOW_FEED_CREDENTIALS_KEY] as const;
 
 /** 一个字段此刻的样子：共享回填的、本机存过的，还是从来没填过。 */
 function fieldHint(row: CredentialRow, name: string): string {
@@ -45,11 +51,24 @@ function StateChip({ row }: { row: CredentialRow }) {
   return <Chip variant="caption" color={color}>{CREDENTIAL_STATE[row.requirement] || ''}</Chip>;
 }
 
-function CredentialForm({ row, readOnly, toast }:
-{ row: CredentialRow; readOnly: boolean; toast(message: string): void }) {
+function CredentialForm({ row, readOnly, open, toast }:
+{ row: CredentialRow; readOnly: boolean; open: boolean; toast(message: string): void }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState('');
   const done = credentialDone(row);
+  const supportsBrowserLogin = row.browser_login === true && !readOnly;
+  const login = useSourceBrowserLogin(sourceBrowserLoginUrl(row.provider), supportsBrowserLogin && open, REFRESH_CREDENTIALS);
+
+  const available = supportsBrowserLogin ? login.data?.available : false;
+  useEffect(() => {
+    if (!open || available === undefined || !row.browser_login) return;
+    const shape = rememberedShape('credentials');
+    const browsers = new Set(Array.isArray(shape?.browserLogin) ? shape.browserLogin : []);
+    if (browsers.has(row.provider) === available) return;
+    if (available) browsers.add(row.provider);
+    else browsers.delete(row.provider);
+    rememberShape('credentials', { done: shape?.done ?? [], browserLogin: [...browsers] });
+  }, [open, available, row.browser_login, row.provider]);
 
   const write = useMutation({
     mutationFn: (next: Record<string, string>) => saveCredential(row.provider, next),
@@ -59,13 +78,14 @@ function CredentialForm({ row, readOnly, toast }:
       if (result.note) { setProblem(serverLabel(result.note_code ?? '', result.note)); return }
       setProblem('');
       setValues({});
-      void queryClient.invalidateQueries({ queryKey: FOLLOW_CREDENTIALS_KEY, exact: true });
+      for (const queryKey of REFRESH_CREDENTIALS) void queryClient.invalidateQueries({ queryKey, exact: true });
       toast(Object.keys(next).length ? t('follow:sourceCredentials.saved') : t('follow:sourceCredentials.cleared'));
     },
     onError: (cause) => setProblem(errorMessage(cause)),
   });
 
   const save = () => {
+    if (login.busy) return;
     const filled = Object.fromEntries(
       Object.entries(values).map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (!Object.keys(filled).length) { setProblem(t('follow:sourceCredentials.nothingEntered')); return }
@@ -79,28 +99,36 @@ function CredentialForm({ row, readOnly, toast }:
         {/* 「去取」跳到那个站自己的页面，会离开 Peach，所以带外链标。 */}
         {row.where ? <> <ExternalLink href={row.where}>{t('follow:sourceCredentials.getCredentials')}</ExternalLink></> : null}
       </Help>
+      {available ? <>
+        <div className="self-start">
+          <SourceBrowserLoginButton login={login} disabled={write.isPending} onStart={() => setProblem('')} />
+        </div>
+        <SourceBrowserLoginStatus login={login} saved={done} />
+      </> : null}
+      <ManualSourceLogin available={available}>
       {row.howto ? <Help>{codedText(row, 'howto')}</Help> : null}
       <div className="flex w-full flex-col gap-3">
         {(row.needs || []).map((name) => (
           <Input key={name} type="password" label={name} placeholder={fieldHint(row, name)}
-            autoComplete="off" spellCheck="false" isDisabled={readOnly}
+            autoComplete="off" spellCheck="false" isDisabled={readOnly || login.busy}
             value={values[name] || ''} onChange={(value) => setValues({ ...values, [name]: value })}
             className="w-full min-w-0" />
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {done ? (
-          <Button variant="danger" disabled={readOnly} {...busyProps(write.isPending)}
+          <Button variant="secondary" disabled={readOnly} {...busyProps(write.isPending || login.busy)}
             onClick={() => void confirmModal({
               title: t('follow:sourceCredentials.clearTitle'), body: CLEAR_BODY, confirmLabel: t('follow:sourceCredentials.clearTitle'), danger: true,
               holdToConfirm: true,
               onConfirm: () => write.mutateAsync({}),
             })}>{t('follow:shared.clear')}</Button>
         ) : null}
-        <Button variant="primary" disabled={readOnly} {...busyProps(write.isPending)}
+        <Button variant="primary" disabled={readOnly} {...busyProps(write.isPending || login.busy)}
           onClick={save}>{t('follow:shared.saveSettings')}</Button>
       </div>
-      {problem ? <ErrorText>{problem}</ErrorText> : null}
+      </ManualSourceLogin>
+      {problem || login.error ? <ErrorText>{problem || login.error}</ErrorText> : null}
       {(row.shared_fields || []).length
         ? <Help>{t('follow:sourceCredentials.sharedFieldsHint', { count: row.shared_fields!.length, fields: joinList(row.shared_fields!) })}</Help>
         : null}
@@ -111,8 +139,14 @@ function CredentialForm({ row, readOnly, toast }:
   );
 }
 
-function CredentialSection({ row, readOnly, toast }:
-{ row: CredentialRow; readOnly: boolean; toast(message: string): void }) {
+/** 必填却没配好的来源默认展开，别的收着。 */
+const opensByDefault = (row: CredentialRow) => row.requirement === 'required' && !credentialDone(row);
+
+/** 一条来源的锚点：「N 个待配置」点了滚到第一条待配置的来源。 */
+const credentialAnchor = (provider: string) => `credential-${provider}`;
+
+function CredentialSection({ row, readOnly, open, onOpen, toast }:
+{ row: CredentialRow; readOnly: boolean; open: boolean; onOpen(open: boolean): void; toast(message: string): void }) {
   const head = (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
@@ -133,11 +167,12 @@ function CredentialSection({ row, readOnly, toast }:
     );
   }
   return (
-    <div className="flex flex-col gap-2 border-b border-separator-border px-6 py-5 last:border-b-0 max-sm:px-4">
+    <div id={credentialAnchor(row.provider)} tabIndex={-1} data-credential-provider={row.provider}
+      className="flex scroll-mt-20 flex-col gap-2 border-b border-separator-border px-6 py-5 outline-none last:border-b-0 max-sm:px-4">
       {head}
       <Disclosure summary={credentialDone(row) ? t('follow:sourceCredentials.editCredentials') : t('follow:sourceCredentials.enterCredentials')}
-        defaultOpen={row.requirement === 'required' && !credentialDone(row)}>
-        <CredentialForm row={row} readOnly={readOnly} toast={toast} />
+        isOpen={open} onOpenChange={onOpen}>
+        <CredentialForm row={row} readOnly={readOnly} open={open} toast={toast} />
       </Disclosure>
       {row.world_readable ? <Note tone="error" title={t('follow:sourceCredentials.permissionsTooOpen')}>{WORLD_READABLE}</Note> : null}
     </div>
@@ -149,13 +184,37 @@ export function Credentials(
   { data: CredentialData; readOnly: boolean; toast(message: string): void; embedded?: boolean },
 ) {
   const rows = data.providers || [];
-  const pending = rows.filter((row) => row.requirement === 'required' && !credentialDone(row));
+  const pending = rows.filter(opensByDefault);
+  /* 各来源的展开状态记在这里，「N 个待配置」才展得开第一条。每条来源第一次出现时按默认值记下，
+     之后只随用户开合变：保存成功后它变成已配置，表单也不会自己收起来。 */
+  const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({});
+  const fresh = rows.filter((row) => !(row.provider in opened));
+  if (fresh.length) setOpened({ ...opened, ...Object.fromEntries(fresh.map((row) => [row.provider, opensByDefault(row)])) });
+  const isOpen = (row: CredentialRow) => opened[row.provider] ?? opensByDefault(row);
+  const setOpen = (provider: string, open: boolean) => setOpened((now) => ({ ...now, [provider]: open }));
+  /* 点「N 个待配置」：展开第一条待配置的来源，等它画出来再滚过去，焦点跟着过去。 */
+  const openPending = () => {
+    const first = pending[0];
+    if (!first) return;
+    setOpen(first.provider, true);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(credentialAnchor(first.provider));
+      if (!target) return;
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+      target.focus({ preventScroll: true });
+    });
+  };
   /* 记下哪些来源已配好：配置页骨架据此画每行的徽章位与展开态（站点清单本身是静态登记）。 */
-  useEffect(() => { rememberShape('credentials', { done: rows.filter(credentialDone).map(row => row.provider) }) }, [data]);
+  useEffect(() => { rememberShape('credentials', { ...rememberedShape('credentials'), done: rows.filter(credentialDone).map(row => row.provider) }) }, [data]);
   if (!rows.length) {
-    return <EmptyState size="compact" icon={RiKey2Line} title={t('follow:sourceCredentials.emptyTitle')}>{t('follow:sourceCredentials.emptyHint')}</EmptyState>;
+    return <EmptyState size="compact" icon={RiKey2Line} title={t('follow:sourceCredentials.emptyTitle')} />;
   }
-  const pendingLabel = pending.length ? <span className="text-body-2-regular text-text-error-primary">{t('follow:sourceCredentials.pendingCount', { count: pending.length })}</span> : null;
+  const pendingLabel = pending.length
+    ? <StatusCount color="yellow" onPress={openPending} label={t('follow:sourceCredentials.goToPending', { count: pending.length })}>
+        {t('follow:sourceCredentials.pendingCount', { count: pending.length })}
+      </StatusCount>
+    : null;
   const groups = <>{[
         { title: t('follow:sourceCredentials.groupSupported'), rows: rows.filter((row) => row.requirement !== 'none' && row.requirement !== 'blocked') },
         { title: t('follow:sourceCredentials.groupNotNeeded'), rows: rows.filter((row) => row.requirement === 'none') },
@@ -165,7 +224,8 @@ export function Credentials(
           <h4 className="text-body-medium text-text-secondary">{group.title}</h4>
           <div className={cardClass({ variant: 'outlined', padding: 'none', className: 'flex flex-col overflow-hidden' })}>
             {group.rows.map((row) => (
-              <CredentialSection key={row.provider} row={row} readOnly={readOnly} toast={toast} />
+              <CredentialSection key={row.provider} row={row} readOnly={readOnly} toast={toast}
+                open={isOpen(row)} onOpen={(open) => setOpen(row.provider, open)} />
             ))}
           </div>
         </section>

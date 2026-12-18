@@ -18,25 +18,27 @@ from .catalog_rules import (
     is_jav_code, normalise_code_key, release_code_from_product, same_release_code, without_store_prefix,
 )
 from . import interface_text
+from .client_updates import userscript_release
 from .config import PROJECT_ROOT
 from .coded_text import Said
 from .content_words import BONUS_EDITION, LEGACY_REMOTE_MISSING, TRAILER_NAME
 from .downloads import (
-    CLOUDDRIVE_CREDENTIAL, INGESTED, POSTPROCESS_FAILED, POSTPROCESS_PENDING, POSTPROCESS_QUEUED,
-    POSTPROCESS_RUNNING, REMOTE_RUNNING, RESUBMITTABLE_STATES, TRACKED_STATES, iso, state_label,
+    CLOUDDRIVE_CREDENTIAL, INGESTED, POSTPROCESS_RETRYABLE, POSTPROCESS_PENDING, POSTPROCESS_QUEUED,
+    POSTPROCESS_RUNNING, REMOTE_RUNNING, RESUBMITTABLE_STATES, TRACKED_STATES, iso,
     CHANNEL_FAILURES, never_seen, submit_offline_download, parse_magnet,
     parse_iso, storage_full, DownloadError,
 )
 from .task_retry import RETRY_DELAYS, RetryableTaskError, retry_delay
 from .follow_secrets import CredentialError
-from .feeds import scan_code
 from .fsutil import atomic_write_text
+from .resource_search import matches_resource_code
 from .sources.dmm import code_from_cid, guessed_cid
 from .jav_editions import bonus_cid
 from .user_messages import UserFacingError, UserValueError
 
 LOGGER = logging.getLogger(__name__)
 CREDENTIAL = "jav-browser"
+PAIR_LIFETIME = 120
 #: 跟着账本走的设置键（`web_settings.SYNCED_SETTING_KEYS` 登记，ADR-0161）。
 WANT_ON_NO_MATCH = "javBrowserWantOnNoMatch"
 ACTIVE = {"queued", "searching"}
@@ -61,9 +63,11 @@ LONG_SOURCE_PAUSE = 3600.0
 #: 会让浏览器添加暂停的原因。`search` 是资源搜索暂不可用，暂停的是整条队列而不是某个渠道。
 #: 原因与恢复说明在 `server:javBrowser.paused.<原因>`：用户脚本的提示框分两行显示，排队行的说明连成一句。
 PAUSED_FAILURES = frozenset({"storage", "quota", "config", "network", "search"})
-#: 提示框的语气：要用户动手修的用 error，等着就会恢复或只需腾空间的用 warning。
-PAUSED_TONES = {"config": "error", "network": "error"}
 SEARCH_PAUSE = "search"
+
+
+def _browser_hashes(config: dict[str, str]) -> list[str]:
+    return [value for key, value in config.items() if key == "token_hash" or key.startswith(("browser_hash_", "offered_hash_"))]
 
 
 def paused_text(failure: str, reason: str | None = None) -> dict:
@@ -112,8 +116,12 @@ def _state_message(state: str) -> dict:
 
 def _message_of(row: dict) -> dict:
     """行里记下的那句与它的 code；旧版本写下的行只有原文。"""
-    return {"message": row.get("message"), "message_code": row.get("message_code"),
-            "message_params": row.get("message_params")}
+    code = row.get("message_code")
+    params = row.get("message_params")
+    if code in {'labels.javBrowser.sourcesWaiting', 'labels.javBrowser.sourcesUnfetched',
+                'labels.javBrowser.sourcesExhausted', 'labels.javBrowser.noMatchSourcesPaused'} and isinstance(params, dict):
+        return _message(Said(code, params))
+    return {"message": row.get("message"), "message_code": code, "message_params": params}
 
 
 @lru_cache(maxsize=1)
@@ -273,9 +281,7 @@ def _download_candidate(items, code, skip=frozenset(), edition=""):
         source_matches = (item.get("source") == "JavBus" and origin.scheme == "https"
                           and origin.hostname in {"javbus.com", "www.javbus.com"}
                           and same_release_code(origin.path.strip('/'), code))
-        matches = (same_release_code(scan_code(name), code)
-                   or same_release_code(scan_code(name, product=True), code)
-                   or bool(bonus and bonus.search(name)) or source_matches)
+        matches = matches_resource_code(name, code) or bool(bonus and bonus.search(name)) or source_matches
         if not matches or re.search(TRAILER_NAME, name):
             continue
         try:
@@ -317,7 +323,7 @@ def _failure_projection(task) -> dict:
 def _download_projection(task) -> dict:
     """下载任务的阶段与进度，不带内部字段。"""
     progress = task.progress
-    return {"state": task.state, "label": state_label(task.state),
+    return {"state": task.state, "label": task.state_label,
             "phase": "organize" if task.state == INGESTED else "ingest" if task.remote_done_at
                 or task.state in {"remote_done", "landed"} else "download",
             "progress": min(1.0, max(0.0, progress)) if task.state in {REMOTE_RUNNING, "remote_done", "landed", INGESTED}
@@ -362,6 +368,7 @@ class JavBrowser:
         self.ended_path = Path(contract.follow_state_root) / "jav-browser-ended.json"
         self.search = search
         self._lock = threading.RLock()
+        self._pending_pair: dict[str, tuple[str, float]] = {}
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
@@ -487,39 +494,46 @@ class JavBrowser:
 
     def settings(self) -> dict:
         config = self._config()
-        release = json.loads((PROJECT_ROOT / "web/integrations/jav-userscript-release.json").read_text(encoding="utf-8"))
         catalog = self.downloads.channel_snapshot() if self.downloads.available else {"providers": [], "problems": []}
         providers = catalog["providers"]
         preferred = config.get("provider", "")
         selected = preferred if any(row["key"] == preferred for row in providers) else (
             providers[0]["key"] if providers else "")
-        return {"enabled": bool(config.get("token_hash")), "provider": selected,
-                "active_provider": preferred, "available": self.downloads.available, **catalog,
+        return {"enabled": bool(_browser_hashes(config)), "provider": selected,
+                "active_provider": preferred, "available": self.downloads.available,
+                "providers": providers, "problems": catalog["problems"],
                 "want_on_no_match": self.want_on_no_match(),
-                "userscript": {"version": release["version"],
-                               "minimum_version": release.get("bridge_min_version", release["version"]),
-                               "install_url": release.get("install_url", "/integrations/peach-jav.user.js")},
+                "userscript": userscript_release(),
                 "sites": [{key: site[key] for key in ("id", "label", "kind", "domains", "mode")}
                           for site in source_sites()]}
 
     def configure(self, body: dict) -> dict:
         action = body.get("action")
-        if action not in {"enable", "rotate", "disable"}:
+        if action not in {"enable", "rotate", "disable", "pair", "confirm", "activate", "destination"}:
             raise UserValueError("errors.javBrowser.chooseAction")
         if not self.downloads.available:
             raise UserValueError("errors.javBrowser.deviceNotAllowed")
+        if action in {"pair", "confirm", "activate"}:
+            return self._pair_browser(action, body)
         provider = str(body.get("provider") or "")
-        if action != "disable":
-            self._ready(provider)
+        if action != "disable" and provider:
+            try:
+                self._ready(provider)
+            except DownloadError as error:
+                raise UserValueError(error.code, error.params) from error
         token = None
         with self._lock:
             if action == "disable":
+                self._pending_pair.clear()
                 self.credentials.clear(CREDENTIAL)
                 for code, row in self.rows.items():
                     if row["state"] in ACTIVE and code not in self._submitting:
                         row.update(state="failed", **_message(Said("labels.javBrowser.disabled")))
                 self._save()
+            elif action == "destination":
+                self.credentials.save(CREDENTIAL, {**self._config(), "provider": provider})
             else:
+                self._pending_pair.clear()
                 token = secrets.token_urlsafe(32)
                 self.credentials.save(CREDENTIAL, {
                     "token_hash": hashlib.sha256(token.encode()).hexdigest(), "provider": provider})
@@ -528,20 +542,74 @@ class JavBrowser:
             self._wake.set()
         return {**self.settings(), **({"token": token} if token else {})}
 
+    def _pair_browser(self, action: str, body: dict) -> dict:
+        browser = body.get("browser")
+        if not isinstance(browser, str) or not re.fullmatch(r"[0-9a-f]{32}", browser):
+            raise UserValueError("errors.javBrowser.invalidPairing")
+        with self._lock:
+            now = time.monotonic()
+            self._pending_pair = {key: pair for key, pair in self._pending_pair.items() if pair[1] > now}
+            if action == "pair":
+                token = secrets.token_urlsafe(32)
+                self._pending_pair[browser] = hashlib.sha256(token.encode()).hexdigest(), now + PAIR_LIFETIME
+                return {"token": token}
+            token = body.get("token")
+            if not isinstance(token, str) or not 0 < len(token) <= 256:
+                raise UserValueError("errors.javBrowser.invalidPairing")
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            config = self._config()
+            if action == "confirm":
+                pending = self._pending_pair.get(browser)
+                if not pending or not hmac.compare_digest(pending[0], digest):
+                    raise UserValueError("errors.javBrowser.invalidPairing")
+                self.credentials.save(CREDENTIAL, {**config, "offered_hash_" + browser: digest})
+                del self._pending_pair[browser]
+            elif not self._activate_browser(config, browser, digest):
+                raise UserValueError("errors.javBrowser.invalidPairing")
+            self._wake.set()
+        return self.settings()
+
+    def _activate_browser(self, config: dict, browser: str, digest: str) -> bool:
+        if hmac.compare_digest(config.get("browser_hash_" + browser, ""), digest):
+            return True
+        if not hmac.compare_digest(config.get("offered_hash_" + browser, ""), digest):
+            return False
+        del config["offered_hash_" + browser]
+        self.credentials.save(CREDENTIAL, {**config, "browser_hash_" + browser: digest})
+        return True
+
     def authorized(self, supplied: str) -> bool:
+        if not supplied or len(supplied) > 256:
+            return False
+        digest = hashlib.sha256(supplied.encode()).hexdigest()
         try:
-            expected = self._config().get("token_hash", "")
+            for key, value in self._config().items():
+                if key == "token_hash" or key.startswith("browser_hash_"):
+                    if hmac.compare_digest(value, digest):
+                        return True
+                elif key.startswith("offered_hash_") and hmac.compare_digest(value, digest):
+                    with self._lock:
+                        return self._activate_browser(self._config(), key.removeprefix("offered_hash_"), digest)
+            return False
         except CredentialError:
             return False
-        return bool(expected and supplied and len(supplied) <= 256 and hmac.compare_digest(
-            expected, hashlib.sha256(supplied.encode()).hexdigest()))
 
     def _ready(self, provider: str, *, remote=True):
         if not self.downloads.available:
             raise UserValueError("errors.javBrowser.deviceNotAllowed")
+        if not provider:
+            raise UserValueError("errors.javBrowser.channelNotConfigured")
         if remote:
-            state = next((row for row in self.downloads.channel_snapshot()["providers"] if row["key"] == provider), None)
-        elif provider in {"115", "pikpak"}:
+            catalog = self.downloads.channel_snapshot()
+            state = next((row for row in catalog["providers"] if row["key"] == provider), None)
+            if state is None:
+                errors = catalog.get("channel_errors", {})
+                error = errors.get(provider)
+                if error is None and (provider == "115" or provider.startswith("clouddrive:")):
+                    error = errors.get("clouddrive")
+                if error is not None:
+                    raise error
+        elif provider in {"115", "pikpak", "qbittorrent", "transmission", "aria2"}:
             state = self.downloads._provider_state(provider)
         else:
             state = {"target": provider.startswith("clouddrive:"), "configured": bool(
@@ -559,7 +627,7 @@ class JavBrowser:
                 "SELECT id,state,postprocess_state FROM download_task WHERE normalise_code_key(code)=? "
                 "ORDER BY id DESC", (code,)).fetchall()
         if tasks and tasks[0]['state'] == INGESTED and tasks[0]['postprocess_state'] in {
-                POSTPROCESS_PENDING, POSTPROCESS_QUEUED, POSTPROCESS_RUNNING, POSTPROCESS_FAILED}:
+                POSTPROCESS_PENDING, POSTPROCESS_QUEUED, POSTPROCESS_RUNNING, *POSTPROCESS_RETRYABLE}:
             return {'state': 'ingested', 'task_id': tasks[0]['id']}
         if row:
             return {"state": "owned", "asset_id": row[0]}
@@ -591,20 +659,37 @@ class JavBrowser:
                 detail["download"] = _download_projection(task)
                 row.update(_postprocess_retry_status(task))
             state = row.get("state", "idle")
+            recovery = row.pop("search_recovery", None)
+            if task is None and recovery and (state in {"failed", "no_match"} or (
+                    state == "queued" and row.get("retry_at"))):
+                detail["recovery"] = recovery
             if state == "queued" and (paused := self._paused(row.get("provider", ""))):
-                detail["paused"] = paused
-                row["message"] = paused_text(paused["failure"], paused.get("reason"))["message"]
+                detail["paused"] = {**paused, **paused_text(paused["failure"], paused.get("reason"))}
+                row.update(_message(detail["paused"]["message"]))
             return {"ok": True, "code": code, **row, **detail, **self._queue_detail(code, state), "state": state,
                     "stage": "submitting" if code in self._submitting else state,
-                    **(_message_of(row) if row.get("message") else _state_message(state))}
+                    **(_message_of(row) if row.get("message") or row.get("message_code") else _state_message(state))}
 
     def _channel_pause(self, provider: str) -> dict | None:
-        """渠道级失败后这个渠道处于暂停：失败类别、开始时间与下一次试探时间。成功提交一次就解除。"""
+        """渠道级失败后这个渠道处于暂停，显示最近失败与下次试探时间。"""
         alert = self.downloads.channel_alert(provider) if provider else None
         if not alert or alert["failure"] not in PAUSED_FAILURES:
             return None
-        return {"failure": alert["failure"], "since": alert["since"],
-                "retry_at": iso(parse_iso(alert["since"]) + PAUSE_PROBE_SECONDS)}
+        from .error_reporting import redact
+        reason = redact(alert["message"])
+        recovery = {"kind": "downloads_settings"} if alert["failure"] == "config" else None
+        if alert["message_code"] == "errors.downloads.remoteStorageFull":
+            reason = interface_text.text("server:javBrowser.paused.storage.reason")
+        elif alert["message_code"] == "errors.downloadsClouddrive.unreachable":
+            details = str(alert["message_params"].get("details", "")).casefold()
+            if "connection refused" in details:
+                reason = interface_text.text("server:javBrowser.paused.network.connectionRefused")
+                recovery = {"kind": "downloads_settings"}
+            elif "deadline exceeded" in details:
+                reason = interface_text.text("server:javBrowser.paused.network.timeout")
+        return {"failure": alert["failure"], "since": alert["since"], "reason": reason,
+                "retry_at": iso(parse_iso(alert["since"]) + PAUSE_PROBE_SECONDS),
+                **({"recovery": recovery} if recovery else {})}
 
     def _active_search_pause(self) -> dict | None:
         pause = self._search_pause
@@ -761,7 +846,7 @@ class JavBrowser:
         def entry(provider, label, count, paused):
             failure = paused["failure"]
             return {"provider": provider, "provider_label": label, "waiting": count, **paused,
-                    **paused_text(failure, paused.get("reason")), "tone": PAUSED_TONES.get(failure, "warning")}
+                    **paused_text(failure, paused.get("reason")), "tone": "warning"}
 
         channels = [entry(provider, labels.get(provider, provider), count, paused)
                     for provider, count in waiting.items() if (paused := self._channel_pause(provider))]
@@ -783,7 +868,7 @@ class JavBrowser:
         part, code = (code if whole != code else ""), whole
         with self._lock:
             config = self._config()
-            if not config.get("token_hash"):
+            if not _browser_hashes(config):
                 raise UserValueError("errors.javBrowser.notEnabled")
             status = self.status(code)
             if status["state"] in ACTIVE | {"owned", "submitted", "ingested"}:
@@ -904,9 +989,13 @@ class JavBrowser:
             if row["state"] == "searching":
                 row["state"] = "queued"
                 self._save()
-        reason = (DownloadError("config", error.code, error.params) if isinstance(error, UserFacingError)
-                  else DownloadError("config", "errors.javBrowser.channelNotConfigured"))
-        self.downloads.note_channel(provider, reason, self.downloads.clock())
+        if isinstance(error, DownloadError) and error.failure in PAUSED_FAILURES:
+            reason = error
+        elif isinstance(error, UserFacingError):
+            reason = DownloadError("config", error.code, error.params)
+        else:
+            reason = DownloadError("config", "errors.javBrowser.channelNotConfigured")
+        self.downloads.note_channel(provider, reason, self.downloads.clock(), probe=True)
 
     @staticmethod
     def _settle_submission(row: dict, submitted: dict) -> None:
@@ -922,7 +1011,7 @@ class JavBrowser:
 
     def process_one(self) -> bool:
         with self._lock:
-            if self._stop.is_set() or not self.downloads.available or not self._config().get("token_hash"):
+            if self._stop.is_set() or not self.downloads.available or not _browser_hashes(self._config()):
                 return False
             self._requeue_recoverable()
             code = self._next_queued()
@@ -936,6 +1025,7 @@ class JavBrowser:
                 return True
             row["state"] = "searching"
             row.pop('retry_at', None)
+            row.pop("search_recovery", None)
             self._save()
             provider = row["provider"]
         try:
@@ -943,6 +1033,7 @@ class JavBrowser:
         except Exception as error:
             self._hold_for_channel(row, provider, error)
             return True
+        self.downloads.note_channel(provider, None, self.downloads.clock(), probe=True)
         try:
             skip = list(row.get("skip", ()))
             result = self.search(self.contract, {"code": code, "goal": "quality", **({"skip": skip} if skip else {})})
@@ -952,7 +1043,7 @@ class JavBrowser:
                 self._search_pause = None
             should_submit = False
             with self._lock:
-                if row["state"] != "searching" or not self._config().get("token_hash"):
+                if row["state"] != "searching" or not _browser_hashes(self._config()):
                     return True
                 elif self._stop.is_set():
                     row["state"] = "queued"
@@ -994,35 +1085,35 @@ class JavBrowser:
         """搜索没有正片磁力时，分别结算无命中、可恢复故障与永久故障。
 
         有直连来源没查成（JavDB 要求登录、来源冷却、连接失败）时，这一轮的「没有」不算数：
-        即使后备索引器答复了，也按来源冷却排自动重试，重试用完记成来源未取得，不记无资源。
+        即使后备索引器答复了，也按来源冷却排自动重试，重试用完保留来源故障，不记无资源。
         来源要停 `LONG_SOURCE_PAUSE` 以上时不让番号干等：按其余来源的结果记无资源并注明哪个来源没查，
         不带 `sources_complete`，等那个来源恢复（`recheck_after`）后由清扫重查。
         """
         failed = result.get('state') in {'error', 'unavailable'} or bool(result.get('error'))
         reason = (Said(result['error_code'], **(result.get('error_params') or {}))
                   if failed and isinstance(result.get('error_code'), str) else None)
+        failures = result.get('source_failures')
+        source_reason = Said('labels.javBrowser.sourceFailures', failures=failures) if failures else None
+        reason = source_reason or reason
         message = (Said('labels.javBrowser.searchFailedWith', error=reason) if reason
                    else Said('labels.javBrowser.searchUnavailable') if failed
                    else Said(NO_OTHER_MAGNET) if row.get('skip') else Said(MESSAGES['no_match']))
         after = result.get('retry_after')
         timed = type(after) in (int, float) and math.isfinite(after) and after >= 0
         unfetched = [str(value) for value in result.get('unfetched_sources') or () if value]
+        sources = ' / '.join(dict.fromkeys(unfetched))
+        self._set_search_recovery(row, result, missing_sources=bool(sources), failed=failed)
         if failed and timed:
-            sources = ' / '.join(dict.fromkeys(unfetched))
             self._schedule_retry(row, RetryableTaskError('errors.javBrowser.searchUnavailable', after=after),
-                                 sources=sources, reason=reason)
+                                 sources=sources, reason=reason, source_reason=source_reason)
             # 来源让稍后再试时，整条队列一起等，不让后面的番号各自撞一次、各自耗掉重试次数。
             # 暂停的原因点名没查成的来源，没有就用搜索报的错，排着的番号与提示框都说这一句。
-            now = self.downloads.clock()
-            cause = (Said('labels.javBrowser.sourcesUnfetched', sources=sources) if sources
-                     else Said('labels.javBrowser.searchFailedWith', error=reason) if reason else None)
-            self._search_pause = {"failure": SEARCH_PAUSE, "since": iso(now),
-                                  "retry_at": row.get('retry_at') or iso(now + after),
-                                  **({"reason": str(cause)} if cause else {})}
+            self._pause_search_queue(row, after, sources=sources, reason=reason, source_reason=source_reason)
         elif not failed and unfetched and timed and after > LONG_SOURCE_PAUSE:
             now = self.downloads.clock()
-            sources = ' / '.join(dict.fromkeys(unfetched))
-            row.update(state='no_match', **_message(Said('labels.javBrowser.noMatchSourcesPaused', sources=sources)),
+            message = (Said('labels.javBrowser.noMatchWithSourceFailure', error=source_reason) if source_reason
+                       else Said('labels.javBrowser.noMatchSourcesPaused', sources=sources))
+            row.update(state='no_match', **_message(message),
                        ended_at=iso(now), recheck_after=iso(now + after))
             for key in ('retry_at', 'retry_attempt', 'retry_limit', 'sources_complete'):
                 row.pop(key, None)
@@ -1030,26 +1121,55 @@ class JavBrowser:
             # 只是部分来源没答复，别的番号照样可能在其余来源找到，不暂停整条队列。
             self._schedule_retry(row, RetryableTaskError('errors.javBrowser.searchUnavailable',
                                                          after=after if timed else 0),
-                                 sources=' / '.join(dict.fromkeys(unfetched)))
+                                 sources=sources, source_reason=source_reason)
         else:
             row.update(state='failed' if failed else 'no_match', **_message(message), ended_at=iso(self.downloads.clock()))
             if not failed:
                 row['sources_complete'] = True
 
-    def _schedule_retry(self, row: dict, error: Exception, *, sources: str = '', reason: Said | None = None) -> None:
-        """排下一次自动重试；`sources` 是没查成的来源，等待与用完时的那句话点名它们；没有来源可点名时
-        等待那句带上搜索报的错 `reason`。"""
+    @staticmethod
+    def _set_search_recovery(row: dict, result: dict, *, missing_sources: bool, failed: bool) -> None:
+        row.pop("search_recovery", None)
+        if checks := result.get("connection_checks"):
+            row["search_recovery"] = {"kind": "source_connection"}
+            if len(checks) == 1:
+                row["search_recovery"]["source"] = checks[0]
+        elif failed and not missing_sources and result.get("error_code") == "labels.resourceSearch.noIndexer":
+            row["search_recovery"] = {"kind": "indexer_settings"}
+
+    def _pause_search_queue(self, row: dict, after: float, *, sources: str, reason: Said | None,
+                            source_reason: Said | None) -> None:
+        now = self.downloads.clock()
+        cause = source_reason
+        if cause is None:
+            if sources:
+                cause = Said('labels.javBrowser.sourcesUnfetched', sources=sources)
+            elif reason:
+                cause = Said('labels.javBrowser.searchFailedWith', error=reason)
+        pause = {"failure": SEARCH_PAUSE, "since": iso(now), "retry_at": row.get('retry_at') or iso(now + after)}
+        if cause:
+            pause["reason"] = str(cause)
+        if recovery := row.get("search_recovery"):
+            pause["recovery"] = recovery
+        self._search_pause = pause
+
+    def _schedule_retry(self, row: dict, error: Exception, *, sources: str = '', reason: Said | None = None,
+                        source_reason: Said | None = None) -> None:
+        """排下一次自动重试，优先显示来源报出的故障。"""
         attempt = row.get('retry_attempt', 0)
         delay = retry_delay(error, attempt)
         if delay is None:
-            message = (Said('labels.javBrowser.sourcesExhausted', sources=sources, attempts=attempt)
+            message = (Said('labels.javBrowser.searchRetriesExhausted', error=source_reason or reason, attempts=attempt)
+                       if (source_reason or reason) and attempt == len(RETRY_DELAYS)
+                       else Said('labels.javBrowser.sourcesExhausted', sources=sources, attempts=attempt)
                        if sources and attempt == len(RETRY_DELAYS)
                        else Said('labels.javBrowser.retriesExhausted', attempts=attempt) if attempt == len(RETRY_DELAYS)
                        else Said('labels.javBrowser.submitFailed'))
             row.update(state='failed', **_message(message), ended_at=iso(self.downloads.clock()))
             row['retry_exhausted'] = attempt == len(RETRY_DELAYS)
             return
-        waiting = (Said('labels.javBrowser.sourcesWaiting', sources=sources) if sources
+        waiting = (Said('labels.javBrowser.sourceFailuresWaiting', error=source_reason) if source_reason
+                   else Said('labels.javBrowser.sourcesWaiting', sources=sources) if sources
                    else Said('labels.javBrowser.searchFailedWaiting', error=reason) if reason
                    else Said('labels.javBrowser.retryWaiting'))
         row.update(state='queued', retry_attempt=attempt + 1, retry_limit=len(RETRY_DELAYS),
@@ -1075,7 +1195,7 @@ class JavBrowser:
         再加上下一次清扫的时间。
         """
         with self._lock:
-            if self._stop.is_set() or not self.downloads.available or not self._config().get("token_hash"):
+            if self._stop.is_set() or not self.downloads.available or not _browser_hashes(self._config()):
                 return None
             moments = []
             providers = set()

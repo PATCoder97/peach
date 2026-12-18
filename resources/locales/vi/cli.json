@@ -4,8 +4,8 @@
   "notInitialized": "Máy này chưa được khởi tạo; chạy `peach init` trước.",
   "serve": {
     "mdnsLoopback": "mDNS chưa được xuất bản: --host {{host}} chỉ cho phép truy cập cục bộ, vì vậy việc xuất bản Peach.local sẽ trỏ đến một địa chỉ không thể truy cập được. Sử dụng --host 0.0.0.0 để truy cập mạng LAN.",
-    "noAuthNotLoopback": "Từ chối bắt đầu: --no-auth chỉ được phép khi nghe trên địa chỉ cục bộ, còn --host {{host}} thì không.\nTắt đăng nhập trên địa chỉ LAN sẽ trao toàn bộ thư viện và ghi API cho bất kỳ thiết bị nào trên mạng.",
-    "noToken": "Từ chối khởi động: --host {{host}} cho phép các thiết bị khác và máy này chưa có mã thông báo truy cập.\nBắt đầu như thế này, mọi thiết bị trên mạng đều có thể đọc toàn bộ thư viện và gọi API ghi.\nChạy `peach token` để tạo và xem mã thông báo (được lưu trữ trong {{path}}), sau đó bắt đầu lại; chỉ để sử dụng cục bộ, hãy chuyển sang --host 127.0.0.1."
+    "noAuthNotLoopback": "Từ chối bắt đầu: --no-auth chỉ được phép khi nghe trên một địa chỉ cục bộ, còn --host {{host}} thì không.\nTắt đăng nhập trên địa chỉ LAN sẽ trao toàn bộ bộ sưu tập và ghi API vào bất kỳ thiết bị nào trên mạng.",
+    "noToken": "Từ chối khởi động: --host {{host}} cho phép các thiết bị khác và máy này chưa có mã thông báo truy cập.\nBắt đầu như thế này, bất kỳ thiết bị nào trên mạng đều có thể đọc toàn bộ bộ sưu tập và gọi API ghi.\nRun `peach token` để tạo và xem mã thông báo (được lưu trữ trong {{path}}), sau đó bắt đầu lại; chỉ để sử dụng cục bộ, hãy chuyển sang --host 127.0.0.1."
   },
   "sync": {
     "disabled": "Vai trò cơ sở dữ liệu: bị vô hiệu hóa · Replication.enabled = false, thiết bị này có thể tự sửa đổi cơ sở dữ liệu",
@@ -62,7 +62,7 @@
     "forceHint": "Thêm --force để tạo lại nó; ghi đè lên tệp này và để lại dữ liệu của bạn.",
     "forceHintInteractive": "Chạy `peach init --force` để tạo lại nó; ghi đè lên tệp này và để lại dữ liệu của bạn.",
     "brokenNote": "Lưu ý: {{error}}",
-    "brokenRebuilt": "Tệp bên dưới được xây dựng lại từ các giá trị mặc định tích hợp cùng với các biến môi trường và **không** giữ các giá trị từ tệp cũ.",
+    "brokenRebuilt": "Tệp cài đặt mới sử dụng các biến môi trường và mặc định tích hợp sẵn. Giá trị tùy chỉnh từ tệp cũ không được giữ lại.",
     "brokenRepeat": "Chuyển lại bất kỳ tọa độ nào bạn đã tùy chỉnh trong tệp cũ bằng các tùy chọn khớp trong lệnh này.",
     "settingsFile": "Tệp cài đặt: {{path}}",
     "interviewIntro": "Câu hỏi chạy lần đầu: nhấn Enter để chấp nhận giá trị mặc định trong ngoặc.",
@@ -106,7 +106,7 @@
     "stopping": "Đang dừng liên kết tạm thời…"
   },
   "blanks": {
-    "header": "Các tọa độ này trống (không phải lỗi; thiết lập một máy để trống):",
+    "header": "Cài đặt chưa được định cấu hình (tùy chọn để triển khai trên một thiết bị):",
     "row": "  {{field}} trống → {{effect}}; để thiết lập nó, hãy chạy lại với {{flag}}",
     "writerOriginFlag": "--nhà văn-nguồn gốc https://<writer address>",
     "writerOriginEffect": "người đọc không phản ánh đánh giá",
@@ -117,7 +117,7 @@
   },
   "next": {
     "header": "\nCác bước tiếp theo:",
-    "existing1": "  1. Mở file trên và kiểm tra, đặc biệt là [media.mounts] và [replication].",
+    "existing1": "  1. Xem lại tệp cài đặt, đặc biệt là [media.mounts] và [replication].",
     "existing2": "  2. Khởi động lại dịch vụ để áp dụng nó. Cho đến lúc đó không có gì thay đổi.",
     "existing3": "  3. Nhận mã thông báo bằng `peach token`: các dịch vụ được liên kết với địa chỉ LAN sẽ không khởi động nếu không có mã này và các thiết bị đang sử dụng phải đăng nhập lại.",
     "open": "  2. Mở http://127.0.0.1:{{port}}/ trong trình duyệt để xác nhận trang hoạt động.",
@@ -151,7 +151,7 @@
     "scan": "Quét các thư mục của một bộ lưu trữ và lưu chi tiết tệp vào cơ sở dữ liệu",
     "scanLocation": "ID lưu trữ (asset.location), được khai báo trong [media.locations]",
     "scanRoot": "Thư mục phương tiện để quét; khi bị bỏ qua, sử dụng cấu hình của bộ lưu trữ ([media.mounts] bên ngoài Windows)",
-    "process": "Quét tệp và điền metadata của thư viện",
+    "process": "Quét tệp và điền siêu dữ liệu vào bộ sưu tập",
     "token": "Hiển thị mã thông báo truy cập mạng LAN, tạo một mã thông báo nếu cần",
     "rotate": "Thay thế mã thông báo; cookie đã phát hành ngừng hoạt động ngay lập tức",
     "tunnel": "Chạy hoặc kiểm tra Đường hầm Cloudflare (mật khẩu truy cập phải được đặt theo mặc định)",
@@ -162,7 +162,39 @@
     "doctor": "Chẩn đoán cấu hình, cơ sở dữ liệu, công cụ và gắn kết từng mục mà không cần sửa chữa gì",
     "doctorJson": "In báo cáo JSON được biên tập lại",
     "doctorHost": "Chẩn đoán địa chỉ nghe dịch vụ này",
-    "doctorPort": "Chẩn đoán cổng dịch vụ này"
+    "doctorPort": "Chẩn đoán cổng dịch vụ này",
+    "doctorStartupDiagnostics": "Đọc chẩn đoán khởi động hoặc giữ lại báo cáo tiếp theo cho tập lệnh",
+    "aiConfigure": "Lưu kết nối AI bằng lời nhắc khóa API ẩn"
+  },
+  "chatgptTransfer": {
+    "manage": "Quản lý đăng ký ChatGPT trong trường hợp này",
+    "disconnected": "Đã ngắt kết nối đăng ký và thu hồi ủy quyền.",
+    "localDisconnect": "Đã xóa kết nối khỏi trường hợp này. Việc thu hồi OpenAI chưa được xác nhận.",
+    "shareFlag": "Cho phép các thiết bị trong mạng LAN của bạn sử dụng gói ChatGPT này khi Peach mở mà không cần mật khẩu",
+    "shareOn": "Các thiết bị LAN hiện có thể sử dụng gói này mà không cần đăng nhập vào Peach.",
+    "shareOff": "Lập kế hoạch truy cập cho các thiết bị không cần đăng nhập bị tắt.",
+    "shareFailed": "Không thể thay đổi chia sẻ. Kiểm tra kết nối đăng ký trong trường hợp này.",
+    "help": "Ủy quyền phiên ChatGPT mới cho vùng chứa Peach qua SSH",
+    "sshHost": "Đích SSH hoặc bí danh máy chủ được định cấu hình",
+    "container": "Tên của thùng chứa Peach đang chạy",
+    "saved": "Chuyển hoàn tất. Làm mới các kết nối AI trên NAS.",
+    "destination": "Nhập đích SSH hợp lệ và tên vùng chứa.",
+    "alreadyConfigured": "NAS đã có đăng ký ChatGPT. Ngắt kết nối nó trong các kết nối AI trước khi thay thế nó.",
+    "expired": "Ủy quyền đã hết hạn. Bắt đầu một cuộc chuyển giao mới.",
+    "permission_required": "Cấp quyền truy cập gói ChatGPT trước khi chuyển phiên.",
+    "failed": "Chuyển không thành công. Kiểm tra kết nối SSH, quyền Docker và kết quả ủy quyền."
+  },
+  "aiConfigure": {
+    "provider": "ID nhà cung cấp tích hợp, tùy chỉnh hoặc ID kết nối tùy chỉnh hiện có",
+    "model": "Mã mẫu",
+    "baseUrl": "URL cơ sở API",
+    "protocol": "Giao thức API cho kết nối tùy chỉnh",
+    "label": "Tên hiển thị cho kết nối tùy chỉnh",
+    "prompt": "Khóa API AI (ẩn): ",
+    "terminal": "Mở một thiết bị đầu cuối tương tác để nhập khóa bị tắt tiếng vang.",
+    "cancelled": "Không có chìa khóa nào được nhập. Kết nối chưa được lưu.",
+    "saveFailed": "Không thể lưu kết nối. Kiểm tra quyền ghi vào thư mục dữ liệu Peach.",
+    "saved": "Đã lưu kết nối AI. Mở Kết nối AI trong Cài đặt để kiểm tra."
   },
   "server": {
     "description": "Chạy dịch vụ Peach được quản lý từ trình duyệt",

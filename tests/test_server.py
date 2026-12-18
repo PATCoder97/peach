@@ -13,6 +13,23 @@ from starlette.requests import Request
 
 
 class ServerTests(unittest.TestCase):
+    def test_serve_records_a_bind_failure_before_web_is_available(self):
+        from peach import cli, startup_diagnostics
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            state = root / "custom-state"
+            config = settings_file.PeachConfig(root, root / "config.toml", directories={"state": "custom-state"})
+            with patch.object(settings_file, "active", return_value=config), \
+                    patch.object(cli, "_require_readable_settings"), \
+                    patch("peach.listening.bind", side_effect=OSError("bind failed")), self.assertRaises(OSError):
+                cli.main(["serve", "--host", "127.0.0.1", "--no-mdns"])
+            capture = startup_diagnostics.snapshot(state)
+            self.assertFalse(capture["pending"])
+            self.assertEqual(capture["capture"]["status"], "failed")
+            self.assertEqual(capture["capture"]["stages"][-1]["stage"], "bind_listener")
+            self.assertEqual(capture["capture"]["stages"][-1]["status"], "failed")
+
     def test_reader_initialization_does_not_launch_a_ledger_migration(self):
         with tempfile.TemporaryDirectory() as directory:
             config = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Path(directory).resolve())})
@@ -51,12 +68,29 @@ class ServerTests(unittest.TestCase):
         with patch.object(cli, "_require_readable_settings"), \
                 patch.object(cli, "_serve_token", return_value="test"), \
                 patch.object(cli, "_build_sync", return_value=None), \
-                patch.object(cli, "create_app"), patch.object(cli, "TUNNEL_ENABLED", False), \
+                patch("peach.api.create_app"), patch.object(cli, "TUNNEL_ENABLED", False), \
                 patch("peach.mdns.lan_ipv4", side_effect=OSError("no route")) as route, \
                 patch("peach.listening.bind", return_value=(MagicMock(), True)), \
                 patch("peach.listening.serve"):
             self.assertEqual(cli.main(["serve", "--host", "0.0.0.0", "--no-mdns"]), 0)
         route.assert_not_called()
+
+    def test_docker_tunnel_receives_the_listening_port_without_lan_discovery(self):
+        from peach import cli
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = settings_file.PeachConfig(root, root / "config.toml")
+            with patch.dict("os.environ", PEACH_DISTRIBUTION="docker"), \
+                    patch.object(settings_file, "active", return_value=config), \
+                    patch.object(cli, "_require_readable_settings"), patch.object(cli, "_serve_token", return_value="test"), \
+                    patch.object(cli, "_build_sync", return_value=None), patch.object(cli, "TUNNEL_ENABLED", True), \
+                    patch("peach.api.create_app") as app, patch("peach.mdns.lan_ipv4") as route, \
+                    patch("peach.listening.bind", return_value=(MagicMock(), True)), patch("peach.listening.serve"):
+                self.assertEqual(cli.main(["serve", "--host", "0.0.0.0", "--port", "18902", "--no-mdns"]), 0)
+        route.assert_not_called()
+        settings = app.call_args.args[0]
+        self.assertEqual(settings.tunnel_origin_port, 18902)
+        self.assertFalse(settings.tunnel_standalone or settings.tls_enabled)
 
     def test_every_served_listener_gets_the_handler_that_can_listen_again(self):
         """客户端在 accept 完成前断开、监听被标准库关掉时，处理器要拿着 uvicorn 的 Server 才能重新监听。"""
@@ -71,7 +105,7 @@ class ServerTests(unittest.TestCase):
                     patch.object(cli, "_require_readable_settings"), \
                     patch.object(cli, "_serve_token", return_value="test"), \
                     patch.object(cli, "_build_sync", return_value=None), \
-                    patch.object(cli, "create_app"), patch.object(cli, "TUNNEL_ENABLED", False), \
+                    patch("peach.api.create_app"), patch.object(cli, "TUNNEL_ENABLED", False), \
                     patch("peach.listening.bind", return_value=(sock, True)), \
                     patch("uvicorn.Config") as config, patch("uvicorn.Server") as uvicorn_server:
                 config.return_value.get_loop_factory.return_value = None
@@ -92,7 +126,7 @@ class ServerTests(unittest.TestCase):
             with self.subTest(ipv6=ipv6), patch.object(cli, "_require_readable_settings"), \
                     patch.object(cli, "_serve_token", return_value="test"), \
                     patch.object(cli, "_build_sync", return_value=None), \
-                    patch.object(cli, "create_app") as create_app, \
+                    patch("peach.api.create_app") as create_app, \
                     patch.object(cli, "TUNNEL_ENABLED", False), \
                     patch("peach.listening.bind", return_value=(MagicMock(), ipv6)) as bind, \
                     patch("peach.listening.serve"):

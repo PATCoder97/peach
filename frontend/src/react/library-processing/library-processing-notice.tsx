@@ -67,8 +67,9 @@ export function ProcessingNoticePanel({ state, problem = '', measure = false, on
       /* 展开时的高度按上次展开时量到的实高算：收起后折叠区是 0，量不到。 */
       if (openRef.current) fullHeight.current = height;
       const full = Math.max(height, fullHeight.current);
-      // 与 `../toaster.tsx` 的底边同一算法：默认边距、多选条、下角小窗取最高的那个。
-      const floor = Math.max(innerWidth <= 600 ? 16 : 24, px('--selection-dock-space'), px('--miniplayer-space'));
+      // 读取 Sonner 实际使用的底边，统一计入反馈入口、多选条、小窗和安全区。
+      const stack = node.closest('[data-sonner-toaster]');
+      const floor = stack ? parseFloat(getComputedStyle(stack).bottom) || 0 : 0;
       const receipts = Math.max(0, ...[...document.querySelectorAll('#toasts [data-sonner-toast]:not(.processing-task-toast)')]
         .map(toast => toast.getBoundingClientRect().height));
       const tight = floor + full + 12 + (receipts ? receipts + 8 : 0) > innerHeight - (px('--topH') || 56);
@@ -97,17 +98,17 @@ export function ProcessingNoticePanel({ state, problem = '', measure = false, on
   const title = partial ? t('manage:taskOutcome.partial') : failed ? t('manage:processingNotice.interrupted') : state?.status === 'paused' ? t('manage:processingNotice.paused') : t('manage:scanFetch.title');
   return <aside ref={panel} data-processing-dock="" data-processing-tone={failed ? 'error' : warning ? 'warning' : 'neutral'}
     aria-label={t('manage:processingNotice.panelLabel')} role={failed ? 'alert' : 'status'}
-    className={cx('flex min-w-0 flex-col border bg-background-primary-default p-4',
-      failed ? 'border-current/35 text-text-error-primary'
-        : warning ? 'border-current/35 text-status-yellow-text'
-          : 'border-border-button-default text-text-primary')}>
+    className={cx('flex min-w-0 flex-col border bg-background-primary-default p-4 text-text-primary',
+      /* 失败与警告只换底色（同 Note 的语气 token，由 `17-overlay.css` 叠在不透明卡面上），正文仍是中性色；
+         语气色留给左上那枚图标。 */
+      failed || warning ? 'border-transparent' : 'border-border-button-default')}>
     <div className="flex min-w-0 flex-col gap-3">
     <div className="flex min-w-0 items-center gap-3">
       {/* 图标位：进行中时旁边是标题加预估两行，环形与语义动画按两行高（`lead`）；有总量是当前阶段完成率的小环形，
           没有总量是那一阶段的语义动画。 */}
       {active && state?.total ? <ProgressRing size="lead" label={t('manage:processingNotice.stageProgress')} value={state.checked || 0} max={state.total} />
         : active && !warning ? <ActivityMotion size="lead" kind={activityKind('library-processing', state?.stage_code)} still={state?.status === 'paused'} />
-        : failed || warning ? <RiErrorWarningLine aria-hidden className="size-5 shrink-0" />
+        : failed || warning ? <RiErrorWarningLine aria-hidden className={cx('size-5 shrink-0', failed ? 'text-text-error-primary' : 'text-status-yellow-text')} />
           : <RiInformationLine aria-hidden className="size-5 shrink-0" />}
       <div className="min-w-0 flex-1">
         <p className="text-body-medium">{title}</p>
@@ -124,7 +125,7 @@ export function ProcessingNoticePanel({ state, problem = '', measure = false, on
     {slow ? <SlowItemInline state={state!} slow={slow} /> : null}
     </div>
     <CollapseRegion id={bodyId} open={open} data-processing-body=""><div className="pt-3"><div className={cx('flex min-w-0 flex-col gap-2 border-t pt-3',
-      failed ? 'border-border-error-default/20' : warning ? 'border-current/20' : 'border-separator-border')}>
+      failed ? 'border-border-error-default/20' : warning ? 'border-status-yellow-text/20' : 'border-separator-border')}>
       {state?.steps?.length ? <ol aria-label={t('manage:processingNotice.steps')} className="flex min-w-0 flex-col gap-1.5">
         {state.steps.map(step => <li key={step.id} data-processing-step={step.status}
           aria-current={step.status === 'current' ? 'step' : undefined}

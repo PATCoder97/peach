@@ -28,6 +28,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 router = APIRouter()
 _ATTEMPTS: OrderedDict[str, list[float]] = OrderedDict()
 _ATTEMPTS_LOCK = threading.Lock()
+_LOGIN_FORM_LIMIT = 8 * 1024
+_LOGIN_FORM_FIELDS = 16
 
 
 def _attempt_key(request: Request) -> str:
@@ -82,8 +84,9 @@ def _client(request: Request) -> dict:
             "network": access.network_of(key.removeprefix("cf:")), "remote": key.startswith("cf:")}
 
 
-def valid_session(request: Request, policy: dict) -> bool:
-    return access.valid_session(policy, request.cookies.get(access.COOKIE, ""), sessions(request), **_client(request))
+def valid_session(request: Request, policy: dict, *, require_password: bool = False) -> bool:
+    return access.valid_session(policy, request.cookies.get(access.COOKIE, ""), sessions(request),
+                                require_password=require_password, **_client(request))
 
 
 def _first_query_values(request: Request) -> dict[str, str]:
@@ -275,16 +278,29 @@ def require_page_auth(request: Request) -> dict[str, str]:
     return args
 
 
+def authenticated_client(request: Request) -> bool:
+    """开放访问不代表设备已经登录。"""
+    policy = _policy(request)
+    if policy['mode'] not in {'password', 'legacy'} or not policy.get('key'):
+        return False
+    if policy['mode'] == 'legacy':
+        return _authorized(request, policy['key'], _first_query_values(request))
+    return valid_session(request, policy)
+
+
+def open_access(request: Request) -> bool:
+    return _policy(request)["mode"] == "open"
+
+
+def password_session(request: Request) -> bool:
+    policy = _policy(request)
+    return valid_session(request, policy, require_password=True)
+
+
 def require_authenticated_client(request: Request) -> None:
     """错误上报须有有效登录凭据，开放访问模式不提供匿名上报。"""
     same_origin(request)
-    policy = _policy(request)
-    if policy['mode'] not in {'password', 'legacy'} or not policy.get('key'):
-        raise HTTPException(401, 'unauthorized')
-    authenticated = valid_session(request, policy)
-    if policy['mode'] == 'legacy':
-        authenticated = _authorized(request, policy['key'], _first_query_values(request))
-    if not authenticated:
+    if not authenticated_client(request):
         raise HTTPException(401, 'unauthorized')
 
 
@@ -312,12 +328,16 @@ def query_auth_redirect(request: Request) -> str | None:
     return (request.url.path or "/") + (f"?{query}" if query else "")
 
 
-def set_auth_cookie(response: Response, request: Request, *, days: int = 30, login: bool = False) -> None:
+def set_auth_cookie(response: Response, request: Request, *, days: int = 30, login: bool = False,
+                    with_token: bool = False) -> None:
+    """`with_token` 是有访问密码时改用访问口令登录：会话照发，但不算密码登录。"""
     token = request.app.state.settings.token
     policy = _policy(request)
     response.headers["Cache-Control"] = "no-store"
     if token and policy["mode"] in {"password", "legacy"} and (login or _query_token_matches(request)):
-        value, max_age = access.issue(policy, days, sessions(request), **_client(request))
+        value, max_age = access.issue(policy, days, sessions(request),
+                                      password_login=login and not with_token and policy["mode"] == "password",
+                                      **_client(request))
         response.set_cookie(access.COOKIE, value, max_age=max_age, path="/", httponly=True,
                             samesite="lax", secure=request.url.scheme == "https")
         response.delete_cookie("tok", path="/")
@@ -350,6 +370,8 @@ def login_html(next_path: str, *, mode: str = "password", invalid: bool = False,
     data = {"next": next_path}
     if mode != "password":
         data["mode"] = mode
+    elif distribution.docker():
+        data["docker"] = "true"  # 忘记密码的说明里给 Docker 的口令查看命令
     if invalid:
         data["invalid"] = "true"
     if error:
@@ -372,9 +394,11 @@ def _page_error(detail: object, language: str) -> str:
     return str(detail)
 
 
-def safe_next(value: str) -> str:
-    """登录后去哪：只认站内路径，`//` 开头的协议相对地址会跳出本站。"""
-    return value if value.startswith("/") and not value.startswith("//") else "/"
+def safe_next(value: object) -> str:
+    """只接受浏览器会按站内路径解析的跳转目标。"""
+    if not isinstance(value, str) or not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    return "/" if any(ord(character) < 32 or ord(character) == 127 for character in value) else value
 
 
 def _wants_page(request: Request) -> bool:
@@ -394,23 +418,26 @@ def login(request: Request, next: str = "/"):
 @router.post("/login")
 async def login_submit(request: Request):
     same_origin(request)
-    form = parse_qs(
-        (await request.body()).decode("utf-8", "replace"), keep_blank_values=True,
-    )
-    next_path = safe_next((form.get("next") or ["/"])[0])
-    mode = login_mode(request)
-    language = _page_language(request)
+    next_path = safe_next(request.query_params.get("next", "/"))
     try:
         _login_attempt(request)
+        form = await _login_form(request)
     except HTTPException as exc:
         if not _wants_page(request):
             raise
+        mode, language = login_mode(request), _page_language(request)
         return HTMLResponse(login_html(next_path, mode=mode, error=_page_error(exc.detail, language), language=language),
                             status_code=exc.status_code, headers=exc.headers)
+    next_path = safe_next((form.get("next") or [next_path])[0])
+    mode, language = login_mode(request), _page_language(request)
     token = request.app.state.settings.token
     supplied = (form.get("token") or [""])[0]
     policy = access.load(request.app.state.settings.access_path)
-    if token and policy["mode"] != "open" and not await run_in_threadpool(access.verify, policy, supplied, token):
+    # 忘了访问密码时可改用访问口令登录：口令本来就能经 `?t=` 与 X-Token 访问全部接口，这里不多放权限。
+    with_token = (bool(token) and policy["mode"] == "password"
+                  and hmac.compare_digest(supplied.encode(), token.encode()))
+    if (token and policy["mode"] != "open" and not with_token
+            and not await run_in_threadpool(access.verify, policy, supplied, token)):
         return HTMLResponse(login_html(next_path, mode=mode, invalid=True, language=language), status_code=401)
     try:
         days = int((form.get("days") or ["0"])[0])
@@ -424,7 +451,7 @@ async def login_submit(request: Request):
         raise HTTPException(400, fields) from None
     response = RedirectResponse(next_path, status_code=303)
     try:
-        set_auth_cookie(response, request, days=days, login=True)
+        set_auth_cookie(response, request, days=days, login=True, with_token=with_token)
     except OSError:
         fields = message_fields("api.auth.sessionNotSaved")
         if _wants_page(request):
@@ -432,3 +459,17 @@ async def login_submit(request: Request):
                                 status_code=503)
         raise HTTPException(503, fields) from None
     return response
+
+
+async def _login_form(request: Request) -> dict[str, list[str]]:
+    """登录表单的大小和字段数独立于传输方式，在缓冲和解析时分别限制。"""
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > _LOGIN_FORM_LIMIT:
+            raise HTTPException(413, message_fields("api.auth.loginFormTooLarge"))
+        body.extend(chunk)
+    try:
+        return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True,
+                        max_num_fields=_LOGIN_FORM_FIELDS)
+    except ValueError:
+        raise HTTPException(400, message_fields("api.auth.loginFormInvalid")) from None

@@ -2,20 +2,22 @@ import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/base/buttons/button';
 import { StatusLabel } from '../components/status-label';
+import { QueryErrorNote } from '../components/query-error-note';
 import { Checkbox } from '@/components/base/checkbox/checkbox';
 import { Input } from '@/components/base/input/input';
-import { confirmModal, spinnerHtml } from '@peach/legacy/ui';
+import { confirmModal } from '@peach/legacy/ui';
 import { esc } from '@peach/legacy/core';
-import { apiSend, errorMessage } from '../../api';
+import { ApiError, apiSend, errorMessage } from '../../api';
 import { queryClient } from '../query';
 import { CodeBlock } from '../components/code-block';
 import { ErrorText, FieldLabel, Footer, Help, Section, Stack } from '../settings/section';
 import { busyProps, useAction } from '../settings/use-action';
 import { composingKey } from '../components/ime';
-import { SelectField } from '../settings-panel/legacy-controls';
+import { SelectField } from '../components/select-field';
 import { CUSTOM_SOURCES_URL as URL, CUSTOM_SOURCES_KEY as KEY, fetchCustomSources,
   type CustomSource as Source } from './custom-source-data';
 import { t } from '../../i18n';
+import { ActionSpinner } from '../components/action-spinner';
 
 const FIELDS = [['code', t('manage:shared.code')], ['title', t('manage:shared.title')], ['studio', t('manage:customSources.fieldStudio')], ['series', t('manage:shared.series')],
   ['release_date', t('manage:shared.releaseDate')], ['performers', t('manage:customSources.fieldPerformers')], ['tags', t('manage:customSources.fieldTags')]] as const;
@@ -29,11 +31,15 @@ export function CustomSources({ receipt }: { receipt(message: string): void }) {
   const action = useAction();
   const changed = (result: { items: Source[] }) => queryClient.setQueryData(KEY, result);
   const hasContent = Boolean(query.isPending || query.error || query.data?.items.length || action.error);
-  const add = <Button variant="secondary" onClick={() => setEditing(blank())}>{t('manage:customSources.addSource')}</Button>;
+  const add = <Button variant="secondary" onClick={() => setEditing(blank())}><span data-copy-key="manage.customSources.addSource">{t('manage:customSources.addSource')}</span></Button>;
   return <Section id="custom-sources" title={t('manage:customSources.title')}>
     {hasContent ? <Stack>
-      {query.isPending ? <div aria-busy="true" data-skeleton="" aria-label={t('manage:customSources.loading')} /> : null}
-      {query.error ? <ErrorText>{errorMessage(query.error)}</ErrorText> : null}
+      {query.isPending ? <div role="status" data-skeleton="" aria-label={t('manage:customSources.loading')}
+        className="flex min-h-9 items-center gap-3" aria-busy="true">
+        <span className="skeleton-sheen h-3.5 w-1/3 rounded-sm" aria-hidden="true" />
+        <span className="skeleton-sheen ml-auto h-8 w-24 rounded-lg" aria-hidden="true" />
+      </div> : null}
+      {query.error ? <QueryErrorNote titleKey="manage:customSources.loadFailed" query={query} /> : null}
       {query.data?.items.map((source) => <div key={source.id} className="flex flex-wrap items-center gap-3">
         <span className="min-w-0 flex-1">{source.name}</span>
         <StatusLabel tone={source.enabled ? 'success' : 'neutral'}>{source.enabled ? t('manage:customSources.enabled') : t('manage:customSources.disabled')}</StatusLabel>
@@ -42,7 +48,7 @@ export function CustomSources({ receipt }: { receipt(message: string): void }) {
           (signal) => apiSend<{ items: Source[] }>(URL, { ...source, enabled: !source.enabled }, 'POST', signal),
           (result) => { changed(result); receipt(source.enabled ? t('manage:customSources.sourceDisabled') : t('manage:customSources.sourceEnabled')) })}>
           {source.enabled ? t('manage:customSources.disable') : t('manage:customSources.enable')}</Button>
-        <Button variant="danger" onClick={() => confirmModal({ title: t('manage:customSources.deleteTitle'),
+        <Button variant="secondary" onClick={() => confirmModal({ title: t('manage:customSources.deleteTitle'),
           body: t('manage:customSources.deleteBody', { name: esc(source.name) }), confirmLabel: t('manage:customSources.deleteConfirm'), danger: true,
           holdToConfirm: true,
           onConfirm: async () => { changed(await apiSend<{ items: Source[] }>(URL, { action: 'delete', id: source.id }));
@@ -50,7 +56,9 @@ export function CustomSources({ receipt }: { receipt(message: string): void }) {
       </div>)}
       {action.error ? <ErrorText>{action.error}</ErrorText> : null}
     </Stack> : null}
-    {!editing ? hasContent ? <Footer>{add}</Footer> : <Stack><div className="flex justify-end">{add}</div></Stack> : null}
+    {!editing ? hasContent ? <Footer>{add}</Footer> : <Stack>
+      <Help><span data-copy-key="manage.customSources.emptyGuide">{t('manage:customSources.emptyGuide')}</span></Help>
+      <div className="flex justify-end">{add}</div></Stack> : null}
     {editing ? <SourceForm key={editing.id || 'new'} initial={editing} cancel={() => setEditing(null)}
       saved={(result) => { changed(result); setEditing(null); receipt(t('manage:customSources.saved')) }} /> : null}
   </Section>;
@@ -62,17 +70,37 @@ function SourceForm({ initial, cancel, saved }: {
   const [source, setSource] = useState(initial);
   const [code, setCode] = useState('');
   const [preview, setPreview] = useState<string>('');
+  const form = useRef<HTMLFormElement>(null);
+  const [submitted, setSubmitted] = useState(false);
+  const [endpointError, setEndpointError] = useState('');
+  const nameError = source.name.trim() ? '' : t('server:errors.customMetadata.nameLength');
+  const endpointPattern = source.endpoint.trim().replace('{code}', '');
+  const templateError = !source.endpoint.includes('{code}') || /[{}]/.test(endpointPattern)
+    ? t('server:errors.customMetadata.endpointNeedsCode') : '';
+  const focusInvalid = () => requestAnimationFrame(() => form.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus());
   const revision = useRef(0);
   const action = useAction();
   const change = (patch: Partial<Source>) => { revision.current++; setSource((current) => ({ ...current, ...patch })); setPreview('') };
-  return <form aria-label={t('manage:customSources.formLabel')} aria-busy={action.busy === 'preview'} onSubmit={(event) => {
+  return <form ref={form} noValidate aria-label={t('manage:customSources.formLabel')} aria-busy={action.busy === 'preview'} onSubmit={(event) => {
     event.preventDefault();
-    void action.run('save', (signal) => apiSend<{ items: Source[] }>(URL, source, 'POST', signal), saved);
+    setSubmitted(true);
+    if (nameError || templateError) { focusInvalid(); return }
+    const current = revision.current;
+    void action.run('save', (signal) => apiSend<{ items: Source[] }>(URL, source, 'POST', signal), saved, cause => {
+      if (current !== revision.current) return;
+      const body = cause instanceof ApiError ? cause.body as { message_code?: string } | null : null;
+      if (body?.message_code === 'errors.customMetadata.endpointNotPublicHttps') {
+        setEndpointError(errorMessage(cause)); focusInvalid();
+      } else action.setError(errorMessage(cause));
+    });
   }}>
     <Stack>
-      <Input label={t('manage:customSources.name')} value={source.name} maxLength={80} onChange={(name) => change({ name })} />
+      <Input label={t('manage:customSources.name')} value={source.name} maxLength={80} isRequired validationBehavior="aria"
+        isInvalid={submitted && Boolean(nameError)} hint={submitted && nameError || undefined} onChange={(name) => change({ name })} />
       <Input label={t('manage:customSources.endpoint')} value={source.endpoint} maxLength={2048}
-        placeholder="https://example.com/api/movies/{code}" onChange={(endpoint) => change({ endpoint })} />
+        isRequired validationBehavior="aria" isInvalid={submitted && Boolean(templateError || endpointError)}
+        hint={submitted && (templateError || endpointError) || undefined} placeholder="https://example.com/api/movies/{code}"
+        onChange={(endpoint) => { setEndpointError(''); change({ endpoint }) }} />
       <div className="flex flex-col gap-2">
         <FieldLabel>{t('manage:customSources.network')}</FieldLabel>
         <SelectField id="custom-source-network" label={t('manage:customSources.network')} epoch={0} value={source.network || 'direct'}
@@ -103,7 +131,7 @@ function SourceForm({ initial, cancel, saved }: {
             if (current === revision.current) setPreview(JSON.stringify(result.record, null, 2));
           }, (cause) => { if (current === revision.current) action.setError(errorMessage(cause)) });
       }} />
-      {action.busy === 'preview' ? <Help role="status"><span dangerouslySetInnerHTML={{ __html: spinnerHtml(t('manage:customSources.testing')) }} />{t('manage:customSources.testing')}</Help> : null}
+      {action.busy === 'preview' ? <Help role="status"><span className="inline-flex items-center gap-1.5"><ActionSpinner />{t('manage:customSources.testing')}</span></Help> : null}
       {preview ? <CodeBlock code={preview} language="json" label={t('manage:customSources.response')} /> : null}
       {action.error ? <ErrorText>{action.error}</ErrorText> : null}
     </Stack>

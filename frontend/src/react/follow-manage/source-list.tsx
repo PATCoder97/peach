@@ -8,14 +8,15 @@
  * 选择跨页也跨视图：换页、换排序、从卡片切到表格，选中的仍是同一批来源，底部那条批量
  * 操作发出去的也是整个 ID 集合，而不是屏幕上这一页。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IndexSearch } from '../index/index-search';
 import {
-  RiCheckDoubleLine,
-  RiDeleteBinLine, RiExternalLinkLine, RiLayoutGridLine, RiPauseLine, RiPlayLine, RiRefreshLine, RiRssLine, RiTableLine,
+  RiExternalLinkLine, RiLayoutGridLine, RiPauseLine, RiPlayLine, RiRefreshLine, RiRssLine, RiTableLine,
 } from '@remixicon/react';
+import { DeleteIcon, SelectItemsIcon } from '../components/action-icons';
 import { useMutation } from '@tanstack/react-query';
 import {
   createColumnHelper, createPaginatedRowModel, flexRender, rowPaginationFeature,
-  rowSelectionFeature, rowSortingFeature, columnVisibilityFeature, tableFeatures, useTable,
+  rowSelectionFeature, rowSortingFeature, columnOrderingFeature, columnVisibilityFeature, tableFeatures, useTable,
   type RowSelectionState, type SortingState,
 } from '@tanstack/react-table';
 import { VisuallyHidden } from 'react-aria-components';
@@ -35,9 +36,10 @@ import { ChevronSortDown } from '@/components/foundations/icons/chevrons';
 import { errorMessage } from '../../api';
 import { DataTableFooter } from '../components/table-controls';
 import { useBackgroundJob } from '../background-job';
-import { cardClass } from '../components/card';
 import { ColumnFilterChips } from '../components/column-filter-chips';
+import { StatusCount } from '../components/status-count';
 import { DataTableFrame } from '../components/data-table-frame';
+import { useRectangleSelection } from '../components/rectangle-selection';
 import { useTablePreferences } from '../components/table-column-preferences';
 import { TableColumnControls, TableColumnResizer } from '../components/table-column-controls';
 import { CollapseChevron, CollapseRegion } from '../components/collapse-region';
@@ -52,6 +54,7 @@ import { runBulkAction, type BulkAction, type Receipt } from '../components/bulk
 import { exitPageSelection } from '../components/page-selection';
 import { SelectionDock } from '../components/selection-dock';
 import { busyProps } from '../settings/use-action';
+import { radioGroupKeys, radioKey } from '../components/radio-keys';
 import {
   authorGroups, authorName, checkedText, checkEvidenceGap, checkFailures, checkReceipt, checkSummary,
   COLUMN_SORT, dropSources, errorHeadline, fetchCheckJob, FOLLOW_CHECK_KEY, isBroken,
@@ -76,6 +79,7 @@ const sourceTableFeatures = tableFeatures({
   rowSelectionFeature,
   rowSortingFeature,
   columnVisibilityFeature,
+  columnOrderingFeature,
   paginatedRowModel: createPaginatedRowModel(),
 });
 
@@ -135,7 +139,7 @@ interface RowHandlers {
 function sourceOperations(source: FollowSource, selected: boolean, onToggle: (on: boolean) => void, handlers: RowHandlers) {
   const operations: WorkContextOperation[] = [
     { id: 'select', label: t(selected ? 'follow:shared.clearSelection' : 'follow:shared.selectNamed', { name: source.label }),
-      icon: RiCheckDoubleLine, run: () => onToggle(!selected) },
+      icon: SelectItemsIcon, run: () => onToggle(!selected) },
   ];
   if (source.url) operations.unshift({ id: 'open', label: t('follow:sourceView.openSource'), icon: RiExternalLinkLine,
     run: () => { window.open(source.url, '_blank', 'noopener,noreferrer') } });
@@ -144,7 +148,7 @@ function sourceOperations(source: FollowSource, selected: boolean, onToggle: (on
       disabled: !source.enabled || handlers.busy, run: () => handlers.check([source.id]) },
     { id: 'enabled', label: t(source.enabled ? 'follow:shared.pause' : 'follow:shared.enable'),
       icon: source.enabled ? RiPauseLine : RiPlayLine, run: () => handlers.toggle(source, !source.enabled) },
-    { id: 'remove', label: t('follow:sourceList.unfollow'), icon: RiDeleteBinLine, danger: true, run: () => handlers.remove(source) },
+    { id: 'remove', label: t('follow:sourceList.unfollow'), icon: DeleteIcon, danger: true, run: () => handlers.remove(source) },
   );
   return operations;
 }
@@ -157,15 +161,16 @@ export interface SourceListProps {
   layout: Layout;
   pageSize: number;
   selected: ReadonlySet<number>;
+  selecting?: boolean;
   readOnly: boolean;
   onSort(sort: SortKey, dir: SortDir): void;
   onPage(page: number): void;
-  onLayout(layout: Layout): void;
+  /** `page` 是换过去之后、仍能看到当前页第一条来源的那一页。 */
+  onLayout(layout: Layout, page: number): void;
   onPageSize(size: number): void;
   onSelected(next: Set<number>): void;
   toast: Receipt;
   openFollow(): void;
-  onAdd(): void;
 }
 
 /** 一条来源在创作者卡里的那一行：勾选、站标与名字、状态、上次检查、动作。 */
@@ -179,8 +184,8 @@ function SourceRow(
      第一行是勾选、站标与名字、状态，宽屏时上次检查、开关与动作键也在这一行；报错单独占一整行，
      左边让出勾选框与站标的宽度，和名字对齐。窄屏依次是第一行、报错、操作行。 */
   return (
-    <div data-selected={selected || undefined} data-follow-source-row=""
-      className="flex min-h-16 flex-wrap items-center gap-3 px-2 py-3 last:rounded-b-lg max-sm:gap-x-2"
+    <div data-selected={selected || undefined} data-follow-source-row="" data-rectangle-key={source.id}
+      className="flex min-h-16 flex-wrap items-center gap-3 px-3 py-3 max-sm:gap-x-2"
       onContextMenu={event => menu.onContextMenu(event, context())}
       onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) menu.onKeyDown(event, context()) }}
       onClick={(event) => { if (clickedBlank(event, event.currentTarget)) onToggle(!selected) }}>
@@ -216,7 +221,7 @@ function SourceRow(
             aria-label={t('follow:sourceList.checkNamed', { name: source.label })}
             disabled={!source.enabled || handlers.readOnly} {...busyProps(handlers.busy)}
             onClick={() => handlers.check([source.id])} />
-          <Button variant="secondary" size="small" iconOnly leadingIcon={RiDeleteBinLine}
+          <Button variant="secondary" size="small" iconOnly leadingIcon={DeleteIcon}
             aria-label={t('follow:shared.removeNamed', { name: source.label })} disabled={handlers.readOnly}
             onClick={() => handlers.remove(source)} />
         </span>
@@ -225,7 +230,8 @@ function SourceRow(
   );
 }
 
-/** 一位创作者一张卡。同一个人在几个站上的来源收在一处，标题行给出这个人的整体状态。 */
+/** 一位创作者一组：分组标题行加下面的来源行，和表格视图同一道外框、同一种分隔线，换视图时底色不变。
+ *  标题行比来源行亮一档，勾选框与表格的勾选列对齐，三态勾选代替原来的「全选」键。 */
 function AuthorCard(
   { group, name, open, selected, handlers, onOpen, onToggleGroup, onToggle }:
   {
@@ -243,12 +249,11 @@ function AuthorCard(
   const panel = `follow-author-${group[0]!.id}`;
   const state = selectionState(selected, ids);
   return (
-    <section aria-label={t('follow:sourceList.groupLabel', { name })}
-      className={cardClass({
-        variant: 'raised', padding: 'none', className: 'flex flex-col overflow-hidden p-2',
-      })}>
+    <section aria-label={t('follow:sourceList.groupLabel', { name })} data-follow-author="" className="flex flex-col">
       <div data-follow-author-header data-open={open || undefined}
-        className="flex flex-wrap items-center gap-3 px-2 py-2.5">
+        className="flex flex-wrap items-center gap-3 bg-background-primary-default px-3 py-2.5 max-sm:gap-x-2">
+        <Checkbox isSelected={state.all} isIndeterminate={state.some && !state.all} onChange={onToggleGroup}
+          aria-label={t(state.all ? 'follow:sourceList.deselectGroup' : 'follow:sourceList.selectGroup', { name })} />
         <AuthorAvatar group={group} name={name} />
         {/* 名字下面一行说这个人的来源：各站站标与失败数。窄屏时操作键另起一行靠右。 */}
         <span className="flex min-w-0 grow basis-0 flex-col gap-1">
@@ -258,8 +263,12 @@ function AuthorCard(
             {/* 只读屏用的文字走 `VisuallyHidden`：它把样式写在元素上，不会生成一个和旧
                 样式表同名的工具类（`web/css/01-base.css` 里那条 `.sr-only` 带 !important）。 */}
             <VisuallyHidden>{t('follow:sourceList.providers', { providers })}</VisuallyHidden>
+            {/* 失败数点了展开这一组，失败的来源带着报错露出来；已经展开时不收起。 */}
             {bad
-              ? <span className="ml-1 shrink-0 text-text-error-primary">{t('follow:shared.failedCount', { count: bad })}</span>
+              ? <StatusCount controls={panel} onPress={() => onOpen(true)} className="ml-1"
+                  label={t('follow:sourceList.showFailedGroup', { count: bad, name })}>
+                  {t('follow:shared.failedCount', { count: bad })}
+                </StatusCount>
               : null}
           </span>
         </span>
@@ -267,16 +276,10 @@ function AuthorCard(
           <Button variant="secondary" size="small" iconOnly leadingIcon={RiRefreshLine}
             aria-label={t('follow:sourceList.checkGroup', { name })} disabled={!enabled.length || handlers.readOnly}
             {...busyProps(handlers.busy)} onClick={() => handlers.check(enabled)} />
-          <span className="flex flex-none items-center gap-2">
-          <Button variant="secondary" size="small" leadingIcon={RiCheckDoubleLine}
-            aria-pressed={state.all ? 'true' : state.some ? 'mixed' : 'false'}
-            aria-label={t(state.all ? 'follow:sourceList.deselectGroup' : 'follow:sourceList.selectGroup', { name })}
-            onClick={() => onToggleGroup(!state.all)}>{state.all ? t('follow:shared.deselectAll') : t('follow:shared.selectAll')}</Button>
           <Button variant="secondary" size="small" aria-expanded={open} aria-controls={panel}
             leadingIcon={CollapseChevron}
             aria-label={t(open ? 'follow:sourceList.collapseGroup' : 'follow:sourceList.expandGroup', { name })}
             onClick={() => onOpen(!open)}>{open ? t('follow:shared.collapse') : t('follow:shared.expand')}</Button>
-          </span>
         </span>
       </div>
       <CollapseRegion id={panel} open={open} data-source-divider>
@@ -292,18 +295,28 @@ function AuthorCard(
 export function SourceList(props: SourceListProps) {
   const {
     data, sort, dir, page, layout, pageSize, selected, readOnly,
-    onSort, onPage, onLayout, onPageSize, onSelected, toast, openFollow, onAdd,
+    onSort, onPage, onLayout, onPageSize, onSelected, toast, openFollow,
   } = props;
+  const commitRectangle = (keys: string[], add: boolean) => onSelected(new Set([...(add ? selected : []), ...keys.map(Number)]));
+  const rectangle = useRectangleSelection(commitRectangle, { selecting: props.selecting, start: '[data-source-divider]' });
   const sources = data.sources;
   const aliases = useMemo(() => data.author_aliases || [], [data.author_aliases]);
   const counts = data.counts || {};
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set<string>());
+  const tableTop = useRef<HTMLDivElement>(null);
   const [toolbar, compact] = useCompactToolbar();
   const [problem, setProblem] = useState('');
 
   const groups = useMemo(() => authorGroups(sources, sort, dir, aliases), [sources, sort, dir, aliases]);
   const rows = useMemo(() => tableRows(groups, sort, dir, aliases), [groups, sort, dir, aliases]);
-  const filtered = useTableFilters(rows, {
+  /* 名字筛选在本页做：创作者名、别名归并后的显示名、来源名与站点都算，换词回到第 1 页。 */
+  const [query, setQuery] = useState('');
+  const searched = useMemo(() => {
+    const needle = query.toLocaleLowerCase();
+    return needle ? rows.filter(row => [row.author, row.source.label, row.source.provider_label, row.source.url || '']
+      .join(' ').toLocaleLowerCase().includes(needle)) : rows;
+  }, [rows, query]);
+  const filtered = useTableFilters(searched, {
     author: { values: row => row.author, option: (name, row) => ({
       leading: row && <AuthorAvatar group={row.group} name={name} small /> }) },
     source: { values: row => row.source.label, option: (_, row) => ({
@@ -477,7 +490,7 @@ export function SourceList(props: SourceListProps) {
         /* `slot={null}`：表格自带一个叫 selection 的插槽，摆进去的勾不声明归属就会被它
            拦下报错。这一列的勾归 TanStack Table 那份行选择管，不走 Table 自己的选择。 */
         cell: (context) => (
-          <Checkbox slot={null} isSelected={context.row.getIsSelected()}
+          <Checkbox data-table-selection="" slot={null} isSelected={context.row.getIsSelected()}
             onChange={(on) => context.row.toggleSelected(on)}
             aria-label={t('follow:shared.selectNamed', { name: context.row.original.source.label })} />
         ),
@@ -535,7 +548,7 @@ export function SourceList(props: SourceListProps) {
               disabled={!context.row.original.source.enabled || rowHandlers.readOnly}
               {...busyProps(rowHandlers.busy)}
               onClick={() => handlers.current.check([context.row.original.source.id])} />
-            <Button variant="secondary" size="small" iconOnly leadingIcon={RiDeleteBinLine}
+            <Button variant="secondary" size="small" iconOnly leadingIcon={DeleteIcon}
               aria-label={t('follow:shared.removeNamed', { name: context.row.original.source.label })} disabled={rowHandlers.readOnly}
               onClick={() => handlers.current.remove(context.row.original.source)} />
           </span>
@@ -563,7 +576,8 @@ export function SourceList(props: SourceListProps) {
     /* 行的身份是来源 ID，不是它在这一页里的下标：换页、换排序之后 `rowSelection` 里记着的
        仍是同一批来源，卡片视图读的也是同一组数。 */
     getRowId: (row) => String(row.source.id),
-    state: { sorting, rowSelection, pagination: { pageIndex: win.page - 1, pageSize }, columnVisibility: preferences.visibility },
+    state: { sorting, rowSelection, pagination: { pageIndex: win.page - 1, pageSize },
+      columnOrder: preferences.columnOrder, columnVisibility: preferences.visibility },
     onColumnVisibilityChange: preferences.change,
     /* 排序由共用的比较器算好再交进来：表格自己再排一遍的话，卡片视图与表格视图会各有一套
        顺序，同一份数据在两个视图里的先后就不一样了。 */
@@ -593,6 +607,16 @@ export function SourceList(props: SourceListProps) {
     ? pageRows.map((row) => row.original.source.id)
     : cardGroups.slice(win.start, win.end).flatMap(({ sources }) => sources.map((source) => source.id));
   const pageState = selectionState(selected, pageIds);
+  /* 两种视图分页单位不同（表格按来源、分组按创作者），换视图时按当前页第一条来源换算页码，
+     落到仍能看到它的那一页，而不是回到第 1 页或落在另一批来源上。 */
+  const switchLayout = (next: Layout) => {
+    if ((next === 'table') === asTable) return;
+    const first = pageIds[0];
+    const index = first === undefined ? -1 : next === 'table'
+      ? filtered.items.findIndex((row) => row.source.id === first)
+      : cardGroups.findIndex((group) => group.sources.some((source) => source.id === first));
+    onLayout(next, index < 0 ? 1 : Math.floor(index / pageSize) + 1);
+  };
   const chosen = [...selected];
   const failures = checkFailures(outcome);
   const failedSourceIds = sources.filter((source) => source.enabled
@@ -600,21 +624,11 @@ export function SourceList(props: SourceListProps) {
   const evidence = checkEvidenceGap(outcome);
   const allCollapsed = cardGroups.length > 0 && cardGroups.every(({ key }) => collapsed.has(key));
 
-  if (!sources.length) {
-    return (
-      <EmptyState icon={RiRssLine} title={t('follow:sourceList.empty')} actions={
-        <Button variant="primary" size="small" onClick={onAdd}>{t('follow:followFeed.addFollow')}</Button>
-      }>{t('follow:sourceList.emptyHint')}</EmptyState>
-    );
-  }
-
   return (
     /* 旧 `.followmanage .fmain>.fsec`：整块关注列表是一张填充卡，标题、工具条、创作者分组
        和底下那条汇总都在同一张卡里，不是一个描边容器套着几行。 */
-    <div className={cardClass({
-      padding: 'none',
-      className: 'flex flex-col gap-4 px-6 py-5 max-sm:px-4',
-    })} onKeyDown={tableMenu.onKeyDown}>
+    <div data-table-surface="" data-follow-layout={asTable ? 'table' : 'groups'} className="flex flex-col"
+      onKeyDown={tableMenu.onKeyDown}>
       {tableMenu.menu}
       {/* 操作区作为一组换行；独占一行仍放不下时，组内控件继续按顺序换行。 */}
       <div ref={toolbar} data-follow-toolbar="" data-responsive-toolbar="">
@@ -624,6 +638,7 @@ export function SourceList(props: SourceListProps) {
             {counts.new ? t('follow:sourceList.sourceCountUnseen', { count: sources.length, unseen: Number(counts.new) || 0 }) : t('follow:sourceList.sourceCount', { count: sources.length })}
           </span>
         </span>
+        <div data-toolbar-search=""><IndexSearch fullWidth label={t('follow:sourceList.search')} value={query} onQuery={value => { setQuery(value); onPage(1) }} /></div>
         <div data-follow-toolbar-actions="" data-toolbar-actions="">
         {failedSourceIds.length ? <Button variant="secondary" disabled={readOnly}
           {...busyProps(rowHandlers.busy)} onClick={() => startChecking(failedSourceIds)}>{t('follow:sourceList.checkFailed')}</Button> : null}
@@ -631,13 +646,13 @@ export function SourceList(props: SourceListProps) {
           aria-label={t('follow:sourceList.checkAll')} iconOnly={compact}
           {...busyProps(rowHandlers.busy)} onClick={() => startChecking([])}>{t('follow:sourceList.checkAll')}</Button>
         <span data-follow-toolbar-controls="" className="contents">
-          <span data-button-group role="group" aria-label={t('follow:sourceList.layout')}>
+          <span data-button-group role="radiogroup" aria-label={t('follow:sourceList.layout')} onKeyDown={radioGroupKeys}>
             <Button variant="ghost" iconOnly
-              leadingIcon={RiLayoutGridLine} aria-label={LAYOUTS[0][1]} aria-pressed={!asTable}
-              onClick={() => onLayout('default')} />
+              leadingIcon={RiLayoutGridLine} aria-label={LAYOUTS[0][1]} {...radioKey(!asTable)}
+              onClick={() => switchLayout('default')} />
             <Button variant="ghost" iconOnly
-              leadingIcon={RiTableLine} aria-label={LAYOUTS[1][1]} aria-pressed={asTable}
-              onClick={() => onLayout('table')} />
+              leadingIcon={RiTableLine} aria-label={LAYOUTS[1][1]} {...radioKey(asTable)}
+              onClick={() => switchLayout('table')} />
           </span>
           {asTable ? <TableColumnControls preferences={preferences} label={t('follow:sourceList.tableLabel')} /> : null}
           <span className="flex flex-none items-center gap-2">
@@ -670,7 +685,7 @@ export function SourceList(props: SourceListProps) {
       </div>
 
       {/* 这一趟在后台跑，关掉页面还在继续，所以状态留在页面上而不是只让按钮转一下。 */}
-      <div aria-live="polite" className="flex flex-col gap-3 empty:hidden">
+      <div data-table-notes="" aria-live="polite" className="flex flex-col gap-3 empty:hidden">
         {running ? <TaskProgress embedded kind={job?.older ? activityKind('feed-scrape') : activityKind('follow-check')} label={jobText(job) || (job?.total
           ? t(job.older ? 'follow:sourceList.backfillProgress' : 'follow:sourceList.checkProgress', { checked: job.checked || 0, count: job.total })
           : t('follow:sourceList.preparingCheck'))} value={job?.checked} total={job?.total} /> : null}
@@ -680,7 +695,7 @@ export function SourceList(props: SourceListProps) {
         ) : null}
         {failures.length ? (
           <Note tone="error" title={t('follow:sourceList.failedTitle', { count: failures.length })}
-            extra={<ul className="flex flex-col gap-0.5 text-body-2-regular">
+            detail={<ul className="flex flex-col gap-0.5 text-body-2-regular">
               {failures.map((row, at) => (
                 <li key={`${row.provider || ''}-${row.ref || at}`}>
                   {t('follow:shared.labeled', { label: `${row.provider_label || row.provider || ''} ${row.author || row.label || row.ref || ''}`.trim(), value: errorHeadline(row.error || '') || t('follow:shared.noReason') })}
@@ -702,8 +717,9 @@ export function SourceList(props: SourceListProps) {
         </SelectionDock>
 
       {asTable ? (
-        <DataTableFrame follow preferences={preferences} onRowClick={(key) => toggleOne(Number(key), !selected.has(Number(key)))}>
-          <Table aria-label={t('follow:sourceList.tableLabel')} size="sm"
+        <DataTableFrame ref={tableTop} follow preferences={preferences} onRowClick={(key) => toggleOne(Number(key), !selected.has(Number(key)))}
+          rectangleSelecting={props.selecting} onRectangle={commitRectangle}>
+          <Table aria-label={t('follow:sourceList.tableLabel')}
             sortDescriptor={sorting[0]
               ? { column: sorting[0].id, direction: sorting[0].desc ? 'descending' : 'ascending' }
               : undefined}
@@ -748,12 +764,16 @@ export function SourceList(props: SourceListProps) {
         </DataTableFrame>
       ) : (
         <>
-          <ColumnFilterChips filters={filtered.values} columns={filterChipColumns} onRemove={filtered.clear}
-            valueLabel={(_, value) => value || t('cleanup:shared.none')} />
-          {pageIds.length ? <Checkbox isSelected={pageState.all} isIndeterminate={pageState.some}
-            onChange={(on) => toggleMany(pageIds, on)} aria-label={t('follow:sourceList.selectPage')}>{t('follow:sourceList.selectPageShort')}</Checkbox> : null}
+          <div className="px-3 empty:hidden"><ColumnFilterChips filters={filtered.values} columns={filterChipColumns} onRemove={filtered.clear}
+            valueLabel={(_, value) => value || t('cleanup:shared.none')} /></div>
+          {/* 和表头同一条带：同样的底色、上下分隔线与勾选列位置，换到表格时这一条原地变成表头。 */}
+          <div data-follow-groups-head="" className="flex items-center gap-3 border-y border-separator-border bg-background-secondary-default px-3 py-2.5 min-h-11.25 text-body-medium text-text-tertiary">
+            <Checkbox isSelected={pageState.all} isIndeterminate={pageState.some && !pageState.all} isDisabled={!pageIds.length}
+              onChange={(on) => toggleMany(pageIds, on)} aria-label={t('follow:sourceList.selectPage')} />
+            <span>{t('follow:sourceList.selectPageShort')}</span>
+          </div>
           {!cardGroups.length ? <EmptyState icon={RiRssLine} title={t('follow:sourceList.pageEmpty')}>{null}</EmptyState> : null}
-          <div className="flex flex-col gap-3">
+          <div data-follow-groups="" data-rectangle-gutter={cardGroups.length ? '' : undefined} className="flex flex-col" {...rectangle}>
             {cardGroups.slice(win.start, win.end).map(({ key, name, sources: group }) => {
               return (
                 <AuthorCard key={key} group={group} name={name}
@@ -772,12 +792,13 @@ export function SourceList(props: SourceListProps) {
       )}
 
       <DataTableFooter label={t('follow:followManageNav.list')} total={win.total} pagination={{ pageIndex: win.page - 1, pageSize }}
+        scrollTarget={asTable ? tableTop : undefined}
         unit={asTable ? t('follow:followOverview.sourceUnit') : t('follow:sourceList.creatorUnit')} pageUnit={asTable ? t('follow:followOverview.itemUnit') : t('follow:followOverview.creatorUnit')}
         onChange={(next) => { if (next.pageSize !== pageSize) table.setPageSize(next.pageSize); else table.setPageIndex(next.pageIndex); }} />
 
       {counts.new ? (
         /* 旧 `.fsecfoot`：汇总与它的动作是卡底那一条带，比卡面暗一点点，通到卡片左右两沿。 */
-        <div className="-mx-6 -mb-5 flex flex-wrap items-center gap-2 border-t border-separator-border rounded-b-2xl bg-card-footer px-6 py-4 max-sm:-mx-4 max-sm:px-4">
+        <div data-follow-summary="" className="-mx-6 -mb-5 flex flex-wrap items-center gap-2 border-t border-separator-border rounded-b-2xl bg-card-footer px-6 py-4 max-sm:-mx-4 max-sm:px-4">
           <span className="mr-auto text-body-2-regular text-text-secondary">
             {t('follow:sourceList.markSummary', { unwatched: Number(counts.new) || 0, watched: Number(counts.seen) || 0, saved: Number(counts.saved) || 0, ignored: Number(counts.ignored) || 0 })}
           </span>

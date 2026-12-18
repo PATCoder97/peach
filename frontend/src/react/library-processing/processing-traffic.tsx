@@ -1,6 +1,7 @@
 import { fmtSize } from '@peach/legacy/core';
 import { useId, useState } from 'react';
-import { RiArrowDownSLine, RiArrowUpSLine, RiGlobalLine, RiHardDrive3Line } from '@remixicon/react';
+import { RiGlobalLine, RiHardDrive3Line } from '@remixicon/react';
+import { MenuChevron } from '../components/menu-chevron';
 import { Button } from '@/components/base/buttons/button';
 import type { ProcessingTraffic } from './library-processing';
 import { cx } from '@/utils/cx';
@@ -72,13 +73,13 @@ export function TrafficProgress({ traffic, initial = false, compact = false, det
       </section> : null}
     </div>
     <Button variant="secondary" size="small" className="self-start" aria-expanded={open} aria-controls={detailsId}
-      trailingIcon={open ? RiArrowUpSLine : RiArrowDownSLine} onClick={() => {
+      trailingIcon={MenuChevron} onClick={() => {
         setExpanded(!open);
         onDetailsChange?.(!open);
       }}>{open ? t('manage:processingTraffic.hideBreakdown') : t('manage:processingTraffic.showBreakdown')}</Button>
     <div id={detailsId} hidden={!open}>
       <div className="relative min-w-0">
-      <ul ref={initial ? undefined : list} className={`flex flex-col pr-2${initial ? '' : ' max-h-48 overflow-y-auto overscroll-contain'}`}>
+      <ul ref={initial ? undefined : list} className={cx('flex flex-col pr-2', !initial && 'max-h-48 overflow-y-auto overscroll-contain')}>
         {traffic.sources.map(source => <li key={source.key} className="flex min-w-0 flex-col gap-1 border-b border-separator-border py-2 last:border-b-0">
           <div className="flex min-w-0 items-start justify-between gap-2">
             {source.root ? <SourceLabel source={source.location} label={source.label} />

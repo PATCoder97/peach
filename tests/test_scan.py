@@ -9,14 +9,17 @@ POSIX 形态那条平台无关，哪台机器上都跑。Windows 形态那条只
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from peach import catalog_rules, scan
@@ -53,6 +56,30 @@ class _ScanCase(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "本用例需要真实存在的 Windows 盘符目录")
 class WindowsShapeTests(_ScanCase):
     """Windows：配置的路径前缀就是真实目录，路径原样保存到数据库。"""
+
+    def test_library_scan_reuses_the_reader_and_saves_operation_timings(self):
+        from peach import library_processing, media_io
+
+        locations = {'local': (str(self.media),)}
+        config = SimpleNamespace(locations=locations, mounts={})
+        checkpoints = {}
+        with patch.object(media_io.subprocess, 'Popen', wraps=subprocess.Popen) as popen:
+            result = library_processing._scan_sources(
+                config, self.db, locations=locations, asset_ids=None, stage=library_processing.ALL_STAGES,
+                guard=SimpleNamespace(check=lambda: None), update=lambda **_values: None,
+                issue=lambda *_args, **_kwargs: self.fail('unexpected scan issue'),
+                scan_checkpoints=checkpoints, incremental=True)
+
+        readers = [call.args[0] for call in popen.call_args_list if call.args[0][-2:] == ['serve', '-']]
+        self.assertEqual(len(readers), 1)
+        self.assertEqual(result.scanned, 3)
+        checkpoint = next(iter(checkpoints.values()))['result']
+        timings = checkpoint['timings']
+        self.assertEqual(timings['directory_read']['count'], 3)
+        self.assertEqual(timings['file_identity']['count'], 3)
+        self.assertEqual(timings['checkpoint_write']['count'], 3)
+        self.assertGreaterEqual(timings['directory_read']['seconds'], timings['file_identity']['seconds'])
+        self.assertNotIn(str(self.media), json.dumps(timings))
 
     def test_rows_are_written_under_the_declared_root(self):
         declared = {"local": (str(self.media),)}
@@ -118,6 +145,102 @@ class WindowsShapeTests(_ScanCase):
 class PosixShapeTests(_ScanCase):
     """macOS：账本里写 `R:\\media\\...`，遍历的是挂载点，读取侧按挂载表翻回去。"""
 
+    def test_idle_work_queues_selected_new_local_media_from_scan_and_direct_ingest(self):
+        from peach.loudness_background import LoudnessQueue
+
+        options = dict(declared_roots={'local': ('R:\\media',)}, mounts={'local': (self.media,)}, windows=False)
+        self._scan('R:\\media', **options)
+        queue = LoudnessQueue(self.db)
+        self.assertFalse(queue.path.exists())
+        queue.set_enabled(True)
+        queue.configure({"previews_idle": True, "timeline_idle": True, "images_idle": True, "playback_cache_idle": True})
+        (self.media / 'new.mp4').write_bytes(b'video')
+        (self.media / 'new-photo.jpg').write_bytes(b'image')
+        self._scan('R:\\media', **options)
+        with closing(sqlite3.connect(self.db)) as connection:
+            (scanned_id,) = connection.execute("SELECT id FROM asset WHERE name='new.mp4'").fetchone()
+            (photo_id,) = connection.execute("SELECT id FROM asset WHERE name='new-photo.jpg'").fetchone()
+        first = queue.first()
+        self.assertEqual(first[0], str(scanned_id))
+        self.assertEqual(queue.first(kinds={"preview"})[0], f"preview:{scanned_id}")
+        self.assertEqual(queue.first(kinds={"timeline"})[0], f"timeline:{scanned_id}")
+        self.assertEqual(queue.first(kinds={"remux"})[0], f"remux:{scanned_id}")
+        self.assertEqual(queue.first(kinds={"photo"})[0], f"photo:{photo_id}")
+        queue.configure({"previews_idle": False, "playback_cache_idle": False})
+        self.assertIsNone(queue.first(kinds={"remux"}))
+        self.assertIsNone(queue.first(kinds={"preview"}))
+        queue.configure({"previews_idle": True})
+        self.assertEqual(queue.first(kinds={"preview"})[0], f"preview:{scanned_id}")
+        queue.complete(first)
+        self._scan('R:\\media', **options)
+        self.assertIsNone(queue.first())
+        (self.media / 'landed.mp4').write_bytes(b'video')
+        ingested = scan.ingest_path(self.db, 'local', 'R:\\media\\landed.mp4', **options)
+        self.assertEqual(queue.first()[0], str(ingested.asset_id))
+
+    def test_scan_queues_named_promo_copies_without_reference_hashes(self):
+        from peach import junk
+        from peach.repository import LedgerDatabase
+        folder = self.media / 'ABC-123'
+        folder.mkdir()
+        ads = {
+            '社 區 最 新 情 報（1）.MP4': 15089802,
+            'x u u 6 2 . c o m.mp4': 12673081,
+            '扫 码 获取 最新地址.png': 22116,
+            '最 新 位 址 獲 取：489155.com 收藏不迷路(1).txt': 136,
+        }
+        other = {'489155.com@ABC-123-UC.mp4': 15089802,
+                 '社區最新情報.mp4': 15089803, '文案.txt': 136}
+        for name, size in (ads | other).items():
+            with (folder / name).open('wb') as file:
+                file.truncate(size)
+        options = dict(declared_roots={'local': (r'R:\media',)}, mounts={'local': (self.media,)}, windows=False)
+        with patch.object(junk, '_file_digest', side_effect=AssertionError('no reference hash')):
+            first, _ = self._scan(r'R:\media', **options)
+        self.assertEqual(first.junk_isolated, 0)
+        rows, _ = junk.scored_candidates(LedgerDatabase(self.db))
+        matched = {row['name']: row['score'] for row in rows if any(
+            reason.get('code') == 'labels.junk.promoCopyCandidate' for reason in row['why_parts'])}
+        self.assertEqual(set(matched), set(ads))
+        self.assertLess(max(matched.values()), junk.AUTO_TRASH_SCORE)
+        self.assertTrue(all((folder / name).is_file() for name in ads | other))
+
+    def test_rescan_isolates_only_a_verified_copy_and_preserves_personal_records(self):
+        from peach import junk
+        payload = b'verified fixture'
+        copies = {'Clip(1).mp4': payload, 'Clip(2).mp4': payload[::-1], 'Clip(3).mp4': payload,
+                  'Clip(4).mp4': payload, 'unrelated.mp4': payload, 'Clip(5).mp4': payload + b'?'}
+        for name, data in copies.items():
+            (self.media / name).write_bytes(data)
+        options = dict(declared_roots={'local': (r'R:\media',)}, mounts={'local': (self.media,)}, windows=False)
+        first, _ = self._scan(r'R:\media', **options)
+        self.assertEqual(first.junk_isolated, 0)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE asset SET feedback='like' WHERE name='Clip(3).mp4'")
+            db.execute("INSERT INTO review_decision(category,item_key,status,updated_at) "
+                       "SELECT 'junk_file', CAST(id AS TEXT), 'rejected', 'now' FROM asset WHERE name='Clip(4).mp4'")
+        lexicon = self.root / 'copies.json'
+        lexicon.write_text(json.dumps({'rules': [], 'known_copies': [
+            {'name': 'clip.mp4', 'bytes': [len(payload)], 'sha256': [hashlib.sha256(payload).hexdigest()]}]}),
+            encoding='utf-8')
+        with patch.object(junk, 'PROMO_NAMES_FILE', lexicon), patch.object(
+                junk, '_file_digest', wraps=junk._file_digest) as digest:
+            with patch.object(junk, 'cost_for', return_value='metered'):
+                protected, _ = self._scan(r'R:\media', **options)
+            self.assertEqual(protected.junk_isolated, 0)
+            digest.assert_not_called()
+            second, _ = self._scan(r'R:\media', **options)
+            self.assertEqual({call.args[0].name for call in digest.call_args_list},
+                             {'Clip(1).mp4', 'Clip(2).mp4'})
+            digest.side_effect = OSError('unavailable fixture')
+            with self.assertLogs('peach.junk', level='WARNING'):
+                again, _ = self._scan(r'R:\media', **options)
+        self.assertEqual((second.junk_isolated, again.junk_isolated), (1, 0))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT name,duration FROM asset WHERE disposal_reason='junk'").fetchall(),
+                             [('Clip(1).mp4', None)])
+        self.assertEqual((self.media / 'Clip(1).mp4').read_bytes(), payload)
+
     def test_webm_is_registered_as_video_and_full_scan_repairs_existing_rows(self):
         options = dict(declared_roots={'local': ('R:\\media',)}, mounts={'local': (self.media,)}, windows=False)
         (self.media / 'clip.WeBM').write_bytes(b'webm')
@@ -178,6 +301,32 @@ class PosixShapeTests(_ScanCase):
             remember(self.db, completed=queued)
             self._scan('R:\\media', **options)
             self.assertEqual(pending(self.db), [])
+
+    def test_committed_scan_batch_is_pending_when_the_next_checkpoint_is_interrupted(self):
+        from peach.file_identity import FileIdentityIndex
+        from peach.library_new_assets import pending
+        from peach.library_processing import _initial_processing_scope
+        from peach.settings_file import PeachConfig
+
+        options = dict(declared_roots={'local': ('R:\\media',)}, mounts={'local': (self.media,)}, windows=False)
+        original = FileIdentityIndex.save
+
+        def stop_after_video_commit(index):
+            if 'video' in self._paths().values():
+                raise SystemExit()
+            return original(index)
+
+        with patch.object(FileIdentityIndex, 'save', stop_after_video_commit), self.assertRaises(SystemExit):
+            self._scan('R:\\media', **options)
+        result, _ = self._scan('R:\\media', **options, new_only=True)
+        queued = pending(self.db)
+        self.assertEqual(len(queued), 1)
+        self.assertTrue(set(result.new_ids).isdisjoint(queued))
+        self.assertEqual(
+            _initial_processing_scope(PeachConfig(self.root, self.root / 'config.toml'),
+                                      self.db, None, None, True, {'incremental_ids': []}),
+            (None, queued),
+        )
 
     def test_windows_mount_mapping_has_the_same_ledger_path_contract(self):
         options = dict(declared_roots={'local': ('R:\\media',)}, mounts={'local': (self.media,)}, windows=True)
@@ -293,6 +442,8 @@ class PosixShapeTests(_ScanCase):
                        mounts={'local': (self.media,)}, windows=False)
         with self.assertRaises(InterruptedError):
             self._scan('R:\\media', save_checkpoint=save, **options)
+        first_seen = saved['scan_first_seen']
+        self.assertTrue(first_seen.endswith('Z'))
         visited = []
         scandir = os.scandir
         def walk(path):
@@ -304,6 +455,8 @@ class PosixShapeTests(_ScanCase):
         self.assertEqual((result.files, result.total_bytes, result.subtitles), (4, 22, 1))
         self.assertEqual(len(result.new_ids), 4)
         self.assertEqual(len(self._paths()), 4)
+        with closing(sqlite3.connect(self.db)) as connection:
+            self.assertEqual(connection.execute('SELECT DISTINCT first_seen FROM asset').fetchall(), [(first_seen,)])
 
     def test_finished_root_checkpoint_does_not_enumerate_the_tree(self):
         saved = []
@@ -695,11 +848,12 @@ class LedgerReopenTests(_ScanCase):
         real = scan._upsert_records
         calls = []
 
-        def flaky(connection, *args):
+        def flaky(connection, *args, **kwargs):
             calls.append(connection)
+            inserted = real(connection, *args, **kwargs)
             if len(calls) == 1:
                 raise sqlite3.OperationalError("unable to open database file")
-            return real(connection, *args)
+            return inserted
 
         with patch.object(scan, '_upsert_records', flaky), patch.object(scan.time, 'sleep') as slept, \
                 self.assertLogs('peach.scan', level='WARNING') as logs:

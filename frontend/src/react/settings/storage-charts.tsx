@@ -2,11 +2,13 @@
  *
  * 两张图回答的是不同的整体，所以分开画、各有各的总数。各类占比用 EvilCharts 的环形图，
  * 中间写总量；磁盘用 EvilCharts 的横向百分比堆叠柱，一根柱子三段：Peach、磁盘上的其他文件、可用。
- * 颜色跟着类别走，不跟着排名走：某一类清理后变小，它的颜色不变。图表色只有九档，
- * 日志、登录状态与「其他」通常最小，图上并进灰色的「其余」，列表里仍逐项列出。
+ * 颜色跟着类别走，不跟着排名走。未分配图表色的类别合并为「其余」，列表里仍逐项列出。
+ * 图例每一项可点，跳到下方同一类那一行。
  * 差异登记在 `../evilcharts/ORIGIN.md`。 */
+import { cx } from '@/utils/cx';
 import { fmtSize } from '@peach/legacy/core';
 
+import { LinkButton } from '@/components/base/buttons/link-button';
 import { EvilBarChart } from '@/registry/charts/recharts-bar-chart';
 import { EvilPieChart } from '@/registry/charts/recharts-pie-chart';
 import type { ChartConfig } from '@/registry/ui/recharts-chart';
@@ -20,30 +22,35 @@ import { t } from '../../i18n';
 const CATEGORY_COLORS: Record<string, string> = {
   database: 'var(--color-chart-1)', backups: 'var(--color-chart-2)', playback: 'var(--color-chart-3)',
   thumbnails: 'var(--color-chart-4)', previews: 'var(--color-chart-5)', downloads: 'var(--color-chart-6)',
-  sources: 'var(--color-chart-7)', records: 'var(--color-chart-8)', tools: 'var(--color-chart-9)',
+  follow_snapshots: 'var(--color-chart-7)', records: 'var(--color-chart-8)', project_archives: 'var(--color-chart-9)',
 };
 const REST_COLOR = 'var(--color-text-tertiary)';
 
 /** 列表里那一格色块的类名，与图上同色。类名写成整串，Tailwind 扫得到。 */
 export const CATEGORY_SWATCH: Record<string, string> = {
   database: 'bg-chart-1', backups: 'bg-chart-2', playback: 'bg-chart-3', thumbnails: 'bg-chart-4',
-  previews: 'bg-chart-5', downloads: 'bg-chart-6', sources: 'bg-chart-7', records: 'bg-chart-8',
-  tools: 'bg-chart-9',
+  previews: 'bg-chart-5', downloads: 'bg-chart-6', follow_snapshots: 'bg-chart-7', records: 'bg-chart-8',
+  project_archives: 'bg-chart-9',
 };
 export const REST_SWATCH = 'bg-text-tertiary';
 
 const size = (value: number) => fmtSize(value);
 
-/** 图上画的几段：有颜色的类别各一段，其余并成一段。为 0 的不画。 */
+/** 图上画的几段：有颜色的类别各一段，其余并成一段。为 0 的不画。`target` 是图例点了以后
+ *  跳去的那一行：有颜色的就是本类，「其余」跳到其中第一类。 */
 export function storageSlices(categories: StorageCategory[]) {
   const named = categories.filter((item) => CATEGORY_COLORS[item.key] && item.bytes > 0)
-    .map((item) => ({ key: item.key, label: item.label, bytes: item.bytes, color: CATEGORY_COLORS[item.key]! }));
-  const rest = categories.filter((item) => !CATEGORY_COLORS[item.key])
-    .reduce((sum, item) => sum + item.bytes, 0);
-  return rest > 0 ? [...named, { key: 'rest', label: t('settings:storageCharts.rest'), bytes: rest, color: REST_COLOR }] : named;
+    .map((item) => ({ key: item.key, target: item.key, label: item.label, bytes: item.bytes, color: CATEGORY_COLORS[item.key]! }));
+  const others = categories.filter((item) => !CATEGORY_COLORS[item.key]);
+  const rest = others.reduce((sum, item) => sum + item.bytes, 0);
+  const first = others.find((item) => item.bytes > 0)?.key ?? '';
+  return rest > 0
+    ? [...named, { key: 'rest', target: first, label: t('settings:storageCharts.rest'), bytes: rest, color: REST_COLOR }]
+    : named;
 }
 
-export function StorageOverview({ storage }: { storage: StorageState }) {
+/** `onPick` 收到图例那一项对应的类别键，由列表那边滚到那一行。 */
+export function StorageOverview({ storage, onPick }: { storage: StorageState; onPick(category: string): void }) {
   const usage = storage.usage!;
   const slices = storageSlices(usage.categories);
   const config: ChartConfig = Object.fromEntries(slices.map((slice) =>
@@ -69,10 +76,13 @@ export function StorageOverview({ storage }: { storage: StorageState }) {
       <div className="flex min-w-0 flex-1 flex-col gap-4">
         <ul className="flex flex-wrap gap-x-4 gap-y-1.5" aria-label={t('settings:storageCharts.legend')}>
           {slices.map((slice) => (
-            <li key={slice.key} className="flex items-center gap-1.5 text-caption-1-regular text-text-secondary">
-              <i aria-hidden className={`${TIP_SWATCH} ${CATEGORY_SWATCH[slice.key] || REST_SWATCH}`} />
-              {slice.label}
-              <span className="tabular-nums text-text-primary">{size(slice.bytes)}</span>
+            <li key={slice.key} className="flex items-center gap-1.5">
+              <i aria-hidden className={cx(TIP_SWATCH, CATEGORY_SWATCH[slice.key] || REST_SWATCH)} />
+              <LinkButton variant="secondary" size="xs"
+                aria-label={t('settings:storageCharts.showCategory', { category: slice.label, size: size(slice.bytes) })}
+                onClick={() => onPick(slice.target)}>
+                {slice.label} <span className="tabular-nums text-text-primary">{size(slice.bytes)}</span>
+              </LinkButton>
             </li>
           ))}
         </ul>

@@ -89,11 +89,24 @@ it('来源查询失败显示红色回执和站标，并保留其他来源取得�
     warnings: ['JavDB：未取得'], warning_codes: ['labels.magnetChain.sourceUnfetched'],
     warning_params: [{ source: 'JavDB' }],
   });
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('JavDB：查询未完成');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('JavDB：搜索失败');
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
   expect(host.querySelector('[role="alert"] img')?.getAttribute('src')).toBe('/site-mark?source=javdb');
   expect(host.querySelector('[data-resource-title]')?.textContent).toBe(candidate.name);
   expect(buttonNamed('重新查询', host)).not.toBeNull();
+});
+
+it('将检查连接放进对应来源提示，限流提示保留无需操作的状态', async () => {
+  const { host } = await open([], false, true, {
+    warnings: ['sukebei：无法访问', 'JavDB：请求被限流（HTTP 429）'],
+    warning_sources: ['sukebei', 'javdb'], connection_checks: ['sukebei'],
+  });
+  const [network, limited] = host.querySelectorAll('[role="alert"]');
+  const link = network.querySelector('[data-note-action] a');
+  expect(network.textContent).toContain('sukebei：无法访问');
+  expect(link?.getAttribute('href')).toBe('/sources#source-sukebei');
+  expect(host.querySelectorAll('a[href="/sources#source-sukebei"]')).toHaveLength(1);
+  expect(limited.querySelector('[data-note-action]')).toBeNull();
 });
 
 it('取得的来源页按地址去重，显示站名及对应 favicon', async () => {
@@ -123,12 +136,13 @@ it('资源接口的其他失败仍显示错误回执', async () => {
 
 it('更多资源默认折叠且协议有独立标记', async () => {
   const { host } = await open(Array.from({ length: 8 }, (_, index) => ({ ...candidate, id: String(index) })));
-  const more = host.querySelector('details')!;
-  expect(more.open).toBe(false);
-  expect(host.querySelector('summary')?.textContent).toContain('5 条');
+  const more = buttonNamed('更多资源（5 条）', host)!;
+  expect(more.getAttribute('aria-expanded')).toBe('false');
   expect(host.querySelector('[data-resource-protocol="magnet"] svg')).not.toBeNull();
-  await click(more.querySelector('summary'));
-  expect(more.open).toBe(true);
+  await click(more);
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  const panel = document.getElementById(more.getAttribute('aria-controls')!)!;
+  expect(panel.querySelectorAll('[data-resource-protocol="magnet"]')).toHaveLength(5);
 });
 
 it('待找清单查询多个来源，不采用快速添加的单来源持久缓存', async () => {

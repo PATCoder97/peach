@@ -11,13 +11,84 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from peach import remote_reporting as reporting
+from peach import posthog_reporting, product_usage, remote_reporting as reporting
 from peach.settings_file import PeachConfig
 
 DSN = "https://public@o123.ingest.us.sentry.io/456"
+POSTHOG_TOKEN = "phc_test_project"
+POSTHOG_HOST = "https://us.i.posthog.com"
 
 
 class RemoteReportingTests(unittest.TestCase):
+    def test_product_usage_uses_separate_consent_and_discards_old_actions(self):
+        config = self.config
+        feature = ('catalog_search',)
+        self.assertEqual(product_usage.snapshot(config), {'enabled': False, 'available': True, 'delivery': None})
+        product_usage.observe_response(config, feature, lambda: {})
+        path = product_usage._path(config)
+        self.assertFalse(path.exists())
+
+        product_usage.save(config, True)
+        first = json.loads(path.read_text())['instance']
+        finish = product_usage.measure(config, feature)
+        product_usage.save(config, False)
+        product_usage.save(config, True)
+        finish(True)
+        new_state = json.loads(path.read_text())
+        self.assertNotEqual(new_state['instance'], first)
+        self.assertFalse(new_state['days'])
+        self.assertFalse(reporting.consent(config)['usage'])
+
+    def test_product_usage_sends_one_personless_event_per_feature_and_day(self):
+        from datetime import date
+        import httpx
+        from starlette.responses import Response
+
+        config = self.config
+        product_usage.save(config, True)
+        features = product_usage.catalog_features('items', {'q': 'private-search', 'tag': 'private-tag'})
+        self.assertEqual(features, ('catalog_search', 'catalog_filter'))
+        self.assertFalse(product_usage.catalog_features('items', {'q': 'private-search', 'offset': '60'}))
+        self.assertFalse(product_usage.catalog_features('items', {'q': 'private-search', 'summary_only': '1'}))
+        self.assertEqual(product_usage.post_features('feeds/source', {'action': 'follow', 'enabled': True}),
+                         ('subscription_add',))
+        self.assertFalse(product_usage.post_features('feeds/source', {'action': 'follow', 'enabled': False}))
+        with mock.patch.object(product_usage, '_today', return_value=date(2026, 11, 27)):
+            for status in (200, 200, 500, 409):
+                response = Response(status_code=status)
+                result = product_usage.observe_response(config, features, lambda response=response: response)
+                self.assertEqual(result.status_code, status)
+            self.assertEqual(product_usage._take(product_usage._path(config))[1], {})
+
+        captured = []
+
+        def receive(request):
+            self.assertEqual(str(request.url), POSTHOG_HOST + '/i/v1/analytics/events')
+            self.assertEqual(request.headers['Authorization'], 'Bearer ' + POSTHOG_TOKEN)
+            batch = json.loads(request.content)['batch']
+            captured.extend(batch)
+            return httpx.Response(200, json={'results': {row['uuid']: {'result': 'ok'} for row in batch}})
+
+        with (mock.patch.object(product_usage, '_today', return_value=date(2026, 11, 28)),
+              mock.patch.object(posthog_reporting, 'http_client',
+                                side_effect=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(receive), **kwargs)),
+              mock.patch.dict(os.environ, {'PEACH_REPORTING_TEST_MODE': '0'})):
+            product_usage.flush(config)
+            product_usage.flush(config)
+        self.assertEqual(len(captured), 2)
+        self.assertEqual({event['properties']['feature'] for event in captured}, set(features))
+        for event in captured:
+            self.assertEqual(event['event'], 'peach_feature_usage')
+            self.assertFalse(event['options']['process_person_profile'])
+            self.assertTrue(event['properties']['$geoip_disable'])
+            self.assertEqual(event['timestamp'], '2026-11-27T23:59:59.000Z')
+            self.assertEqual(event['properties']['attempts'], 3)
+            self.assertEqual(event['properties']['successes'], 2)
+            self.assertEqual(event['properties']['failures'], 1)
+        self.assertNotIn('private-search', json.dumps(captured))
+        self.assertNotIn('private-tag', json.dumps(captured))
+        self.assertEqual(product_usage.snapshot(config)['delivery']['status'], 'accepted')
+
     def test_last_sent_date_survives_queued_and_failed_delivery(self):
         from peach import reporting_delivery
         reporting.save({'usage': True, 'errors': True}, self.config)
@@ -35,7 +106,8 @@ class RemoteReportingTests(unittest.TestCase):
         self.root = Path(folder.name).resolve()
         self.config = PeachConfig(self.root, self.root / "config.toml")
         self.addCleanup(mock.patch.stopall)
-        mock.patch.dict(os.environ, {"PEACH_DATA_ROOT": str(self.root), "PEACH_SENTRY_DSN": DSN}).start()
+        mock.patch.dict(os.environ, {"PEACH_DATA_ROOT": str(self.root), "PEACH_SENTRY_DSN": DSN,
+                                     "POSTHOG_PROJECT_TOKEN": POSTHOG_TOKEN, "POSTHOG_HOST": POSTHOG_HOST}).start()
         mock.patch("peach.settings_file.active", return_value=self.config).start()
         mock.patch.object(reporting, "_disabled", False).start()
         self.addCleanup(reporting.close)
@@ -455,6 +527,78 @@ class RemoteReportingTests(unittest.TestCase):
                   for call in submit.call_args_list]
         self.assertEqual(counts, [[3], [3]])
 
+    def test_rate_limited_count_logs_retry_with_the_original_day_and_separate_receipt(self):
+        from types import SimpleNamespace
+        from sentry_sdk.transport import HttpTransport
+        from peach import diagnostic_frequency as frequency
+
+        reporting.save({"usage": True, "errors": True})
+        start = datetime(2026, 10, 18, 22, tzinfo=timezone.utc)
+        deliveries = []
+
+        def deliver(transport, envelope):
+            if envelope.items[0].type != "log":
+                transport._handle_response(SimpleNamespace(status=200, headers={}), envelope)
+                return
+            [entry] = envelope.items[0].payload.json["items"]
+            attrs = entry["attributes"]
+            deliveries.append((attrs["occurrence_day"]["value"], attrs["occurrence_count"]["value"]))
+            status = 429 if len(deliveries) == 1 else 200
+            headers = {"x-sentry-rate-limits": "0:log_item"} if status == 429 else {}
+            transport._handle_response(SimpleNamespace(status=status, headers=headers), envelope)
+
+        with mock.patch.object(HttpTransport, "_send_envelope", autospec=True, side_effect=deliver), \
+                mock.patch.object(frequency, "_now", return_value=start) as clock:
+            reporting.send("errors", {"message": "fixture"})
+            reporting.flush_counts(force=True)
+            reporting._client.flush(timeout=3)
+            delivery = reporting.snapshot(self.config)["delivery"]
+            self.assertEqual(delivery["errors"]["status"], "accepted")
+            self.assertEqual((delivery["counts"]["status"], delivery["counts"]["status_code"]), ("failed", 429))
+
+            clock.return_value = start + timedelta(hours=2)
+            reporting.flush_counts(force=True)
+            reporting._client.flush(timeout=3)
+            self.assertEqual(deliveries, [("2026-10-18", 1)])
+
+            clock.return_value = start + timedelta(seconds=frequency.INTERVAL)
+            reporting.flush_counts(force=True)
+            reporting._client.flush(timeout=3)
+            reporting.flush_counts(force=True)
+            self.assertEqual(deliveries, [("2026-10-18", 1), ("2026-10-18", 1)])
+            self.assertEqual(reporting.snapshot(self.config)["delivery"]["counts"]["status"], "accepted")
+
+    def test_sdk_backoff_for_logs_records_a_rejection_before_sending(self):
+        from sentry_sdk.transport import HttpTransport
+        from peach import diagnostic_frequency as frequency
+
+        reporting.save({"usage": True, "errors": True})
+        reporting.send("errors", {"message": "fixture"}, count_only=True)
+        with mock.patch.object(HttpTransport, "_check_disabled", return_value=True), \
+                mock.patch.object(HttpTransport, "_send_envelope") as send:
+            reporting.flush_counts(force=True)
+            reporting._client.flush(timeout=3)
+        send.assert_not_called()
+        state = json.loads(frequency._path(self.config).read_text(encoding="utf-8"))
+        [pending] = state["count_retries"].values()
+        self.assertEqual(pending["tags"]["occurrence_count"], "1")
+        self.assertEqual(reporting.snapshot(self.config)["delivery"]["counts"]["reason"], "rate_limit")
+
+    def test_full_sdk_queue_leaves_count_logs_pending(self):
+        from sentry_sdk.worker import BackgroundWorker
+        from peach import diagnostic_frequency as frequency
+
+        reporting.save({"usage": True, "errors": True})
+        reporting.send("errors", {"message": "fixture"}, count_only=True)
+        with mock.patch.object(BackgroundWorker, "submit", return_value=False):
+            reporting.flush_counts(force=True)
+        state = json.loads(frequency._path(self.config).read_text(encoding="utf-8"))
+        [row] = state["records"].values()
+        self.assertEqual((row["total"], row["submitted"]), (1, 0))
+        delivery = reporting.snapshot(self.config)["delivery"]
+        self.assertEqual((delivery["counts"]["status"], delivery["counts"]["reason"]), ("failed", "queue_full"))
+        self.assertNotIn("errors", delivery)
+
     def test_frequency_shared_file_serializes_independent_processes(self):
         from peach import diagnostic_frequency as frequency
         from filelock import FileLock
@@ -495,17 +639,28 @@ class RemoteReportingTests(unittest.TestCase):
         self.assertEqual(events, [])
         self.assertEqual([count['tags']['occurrence_count'] for count in counts], ['2'])
 
-    def test_frequency_shutdown_submits_pending_counts_and_stops_timer(self):
+    def test_frequency_shutdown_keeps_counts_until_due_and_stops_timer(self):
+        """反复起不来的服务每次退出都会走到这里：计数落盘，到间隔才提交。"""
+        from peach import diagnostic_frequency as frequency
+        now = datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
         reporting.save({"usage": True, "errors": True})
         client = mock.Mock()
-        with mock.patch.object(reporting, '_new_client', return_value=client):
+        with mock.patch.object(reporting, '_new_client', return_value=client), \
+                mock.patch.object(frequency, '_now', return_value=now) as clock:
             for _ in range(3):
                 reporting.capture('unhandled-main', ValueError('private'))
             reporting._shutdown()
-        self.assertEqual(client.capture_event.call_count, 1)
+            self.assertEqual(client.capture_event.call_count, 1)
+            self.assertEqual(self._counts(client), [])
+            self.assertIsNone(reporting._frequency_timer)
+            self.assertFalse(reporting._frequency_configs)
+            state = json.loads(frequency._path(self.config).read_text(encoding="utf-8"))
+            [row] = state["records"].values()
+            self.assertEqual((row["total"], row["submitted"]), (3, 0))
+
+            clock.return_value = now + timedelta(seconds=frequency.INTERVAL)
+            reporting.flush_counts()
         self.assertEqual([count['occurrence_count'] for count in self._counts(client)], [3])
-        self.assertIsNone(reporting._frequency_timer)
-        self.assertFalse(reporting._frequency_configs)
 
     def test_frequency_background_failure_does_not_break_startup(self):
         reporting.save({"usage": True, "errors": True})

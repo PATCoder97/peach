@@ -68,7 +68,7 @@ if HAS_DEPS:
     from fastapi.routing import APIRoute
     from starlette.routing import Mount
     from peach import api as api_module
-    from peach import routes_auth
+    from peach import routes_auth, routes_feedback
     from peach import routes_jav_browser
     from peach.api import create_app
     from peach.follow_secrets import credential_store_for
@@ -355,6 +355,9 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         # 删除与清空回收站后的缓存清理按想要清单认封面的主人；整份 0042 迁移还要连带
         # 修订号与账户表，这里只建清理读的两列。
         con.execute("CREATE TABLE want_item(code_key TEXT, state TEXT NOT NULL)")
+        # 批量删除与目录筛选只读取译文的作品、语言两列；完整迁移与修订触发器由迁移测试验证。
+        con.execute("CREATE TABLE asset_content_translation(asset_id INTEGER NOT NULL, language TEXT NOT NULL, "
+                    "PRIMARY KEY(asset_id, language))")
         con.execute(
             """INSERT INTO asset(id,location,path,name,medium,size,creator,studio,duration,
                                   width,height,ctx_orient,snapshot_path,first_seen)
@@ -400,7 +403,9 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             follow_state_root=self.root / 'state',
             entry_links_root=self.root / "state",
         )
-        self.app = create_app(self.settings)
+        self.secrets_root = self.root / "secrets"
+        with patch("peach.web_state.SECRETS_DIR", self.secrets_root):
+            self.app = create_app(self.settings)
         # 字节与时间表夹具不含可解码画面；编码判定由媒体域的真实样本覆盖。
         from peach.transcodes import _MediaProfile
         self.profile_patch = patch.object(
@@ -411,7 +416,6 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.profile_patch.stop)
         # 凭据仓库落在临时目录：夹具不该读到这台机器上真实的 api_key，结论也不该
         # 因为某个 provider 在本机配没配过而变。要用凭据的用例自己往这里写一份。
-        self.secrets_root = self.root / "secrets"
         self.credentials = credential_store_for(self.secrets_root, shared_root=None)
         credentials_patch = patch("peach.web_follow._credential_store",
                                   return_value=self.credentials)
@@ -429,8 +433,59 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         self.tmp.cleanup()
 
+    async def test_background_precompute_is_local_explicit_and_saved(self):
+        from peach import background_work
+
+        endpoint = "/api/configuration/background-work"
+        self.assertEqual((await self.client.get(endpoint)).status_code, 401)
+        endpoint += "?t=secret"
+        initial = await self.client.get(endpoint)
+        default = {"precompute": False, "loudness_idle": False, "playback_cache_idle": False, "previews_idle": False,
+                   "timeline_idle": False, "images_idle": False, "precompute_idle": False, "window": None}
+        self.assertEqual(initial.json(), default)
+        malformed = await self.client.post(endpoint, json={"precompute": "true"})
+        self.assertEqual(malformed.status_code, 400)
+        self.assertFalse((self.settings.follow_state_root / background_work.FILENAME).exists())
+        for enabled in (True, False):
+            saved = await self.client.post(endpoint, json={"precompute": enabled})
+            self.assertEqual(saved.json(), {**default, "precompute": enabled})
+            self.assertIs(background_work.enabled(self.settings.follow_state_root), enabled)
+        malformed = await self.client.post(endpoint, json={"loudness_idle": "true"})
+        self.assertEqual(malformed.status_code, 400)
+        self.assertFalse(self.app.state.loudness_queue.path.exists())
+        started = await self.client.post(endpoint, json={"loudness_idle": True})
+        self.assertEqual(started.json(), {**default, "loudness_idle": True})
+        self.app.state.loudness_queue.enqueue((1,))
+        self.assertEqual(self.app.state.loudness_queue.first()[0], "1")
+        saved = await self.client.post(endpoint, json={"precompute": True})
+        self.assertEqual(saved.json(), {**default, "precompute": True, "loudness_idle": True})
+        with patch.object(self.app.state.playback_loudness, "interrupt_background") as interrupt:
+            stopped = await self.client.post(endpoint, json={"loudness_idle": False})
+        self.assertEqual(stopped.json(), {**default, "precompute": True})
+        interrupt.assert_called_once_with()
+        self.app.state.loudness_queue.enqueue((2,))
+        self.assertEqual(self.app.state.loudness_queue.first()[0], "1")
+        window = {"start": "22:00", "end": "06:00"}
+        changed = await self.client.post(endpoint, json={
+            "window": window, "playback_cache_idle": True, "previews_idle": True, "timeline_idle": True,
+        })
+        selected = {**default, "precompute": True, "window": window, "playback_cache_idle": True,
+                    "previews_idle": True, "timeline_idle": True}
+        self.assertEqual(changed.json(), selected)
+        for bad_window in ({"start": "25:00", "end": "06:00"}, {"start": "06:00", "end": "06:00"}, {}, []):
+            self.assertEqual((await self.client.post(endpoint, json={
+                "window": bad_window, "previews_idle": False,
+            })).status_code, 400)
+        self.assertEqual((await self.client.get(endpoint)).json(), selected)
+        self.assertEqual((await self.client.post(endpoint, json={"window": None})).json(),
+                         {**selected, "window": None})
+        transport = httpx.ASGITransport(app=self.app, client=("192.0.2.5", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as remote:
+            self.assertEqual((await remote.get(endpoint)).status_code, 403)
+            self.assertEqual((await remote.post(endpoint, json={"loudness_idle": True})).status_code, 403)
+
     async def test_health_is_side_effect_free(self):
-        response = await self.client.get("/healthz")
+        response = await self.client.get("http://127.0.0.1/healthz")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], __version__)
         # 采集浏览器等人点验证的站列在这里，供排查（ADR-0065）；平时是空表。
@@ -441,6 +496,24 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all({"status", "reason"} <= set(check) <= {"status", "reason", "reason_code", "reason_params",
                                                                   "reason_parts"} for check in checks.values()))
         self.assertNotIn(str(self.media_root), json.dumps(checks))
+
+    async def test_health_reports_ledger_corruption_found_during_normal_queries(self):
+        from support.ledger import damage_task_pages
+
+        database = fresh_ledger(self.root, "damaged.db")
+        app = create_app(replace(self.settings, db_path=database))
+        damage_task_pages(database)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            self.assertEqual((await client.get('/healthz?ready=1')).status_code, 200)
+            with self.assertRaises(sqlite3.DatabaseError), app.state.database.read_connection() as connection:
+                connection.execute("SELECT id FROM task_run").fetchall()
+            probe = await client.get('/healthz')
+            self.assertEqual(probe.status_code, 200)
+            self.assertEqual(probe.json()['db'], 'corrupt')
+            self.assertEqual(probe.json()['checks']['database']['status'], 'failed')
+            ready = await client.get('/healthz?ready=1')
+            self.assertEqual(ready.status_code, 503)
+            self.assertFalse(ready.json()['checks']['database'])
 
     async def test_client_update_snapshot_is_authenticated_and_never_fetches_releases(self):
         before = self.db.read_bytes()
@@ -467,8 +540,8 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                   patch('peach.diagnostics.inspect_database', side_effect=untouched),
                   patch('peach.web_tutorial.q_tutorial_progress', side_effect=untouched),
                   patch.object(self.app.state.upgrade_repairs, 'snapshot', side_effect=untouched)):
-                health = await self.client.get('/healthz')
-                ready = await self.client.get('/healthz?ready=1')
+                health = await self.client.get('http://127.0.0.1/healthz')
+                ready = await self.client.get('http://127.0.0.1/healthz?ready=1')
                 updates = await self.client.get('/api/client-updates?t=secret')
                 await self.client.post('/login', content='token=secret&next=%2F',
                                        headers={'Content-Type': 'application/x-www-form-urlencoded'})
@@ -496,12 +569,13 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get('/api/client-updates?t=secret')).json()['ledger_migration'], {'state': 'idle'})
 
     async def test_userscript_update_snapshot_uses_scoped_token_without_a_movie_code(self):
-        with patch.object(self.app.state.jav_browser, 'authorized', side_effect=lambda token: token == 'script-token'):
+        with patch.object(self.app.state.jav_browser, 'authorized', side_effect=lambda token: token == 'script-token'), \
+                patch('peach.routes_jav_browser.public_userscript_version', return_value='0.7.23'):
             denied = await self.client.get('/api/jav-browser/updates?t=secret')
             self.assertEqual(denied.status_code, 401)
             accepted = await self.client.get('/api/jav-browser/updates', headers={'Authorization':'Bearer script-token'})
         self.assertEqual(accepted.status_code, 200)
-        self.assertIn('userscript', accepted.json())
+        self.assertEqual(accepted.json()['userscript']['version'], '0.7.23')
         self.assertIn('no-store', accepted.headers['cache-control'])
 
     async def test_retry_activates_stopped_workers_before_dispatching_repairs(self):
@@ -546,8 +620,11 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.status_code, 401)
             accepted = await self.client.get("/api/diagnostics?t=secret")
             self.assertEqual(accepted.status_code, 200)
-            self.assertEqual(accepted.json(), report)
-            shared.assert_called_once_with(self.settings, self.app.state.mount_reachability.summary())
+            self.assertEqual(accepted.json(), {
+                **report, 'runtime_diagnostics': self.app.state.runtime_diagnostics.snapshot(),
+            })
+            shared.assert_called_once_with(self.settings, self.app.state.mount_reachability.summary(),
+                                           known_corruption=False)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, client=("192.0.2.10", 1234)),
                                          base_url="http://test") as remote:
                 denied = await remote.get("/api/diagnostics?t=secret")
@@ -556,14 +633,35 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_health_reports_the_build_commit_the_deploy_check_needs(self):
         """换生产托盘的脚本按这个字段确认跑起来的正是它刚打出的包。源码运行时是 null。"""
-        payload = (await self.client.get("/healthz")).json()
+        payload = (await self.client.get("http://127.0.0.1/healthz")).json()
         self.assertIn("build_commit", payload)
         self.assertIsNone(payload["build_commit"])
         from peach.buildinfo import BuildInfo
         with patch.object(api_module, "BUILD",
                           BuildInfo("c0ffee1234", __version__, "2026-09-07T00:00:00")):
-            served = (await self.client.get("/healthz")).json()
+            served = (await self.client.get("http://127.0.0.1/healthz")).json()
         self.assertEqual(served["build_commit"], "c0ffee1234")
+
+    async def test_diagnostics_export_contains_resource_and_first_media_body_samples(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from peach.settings_file import PeachConfig
+        from peach.support_bundle import bundle_bytes
+
+        runtime = self.app.state.runtime_diagnostics
+        runtime.collect()
+        video = await self.client.get('/stream?id=1&t=secret', headers={'Range': 'bytes=0-3'})
+        self.assertEqual(video.content, b'0123')
+        snapshot = runtime.snapshot()
+        self.assertEqual(snapshot['status'], 'available')
+        server = snapshot['resource_samples'][-1]['processes']['server']
+        self.assertGreater(server['rss_bytes'], 0)
+        playback = snapshot['media_first_body_samples'][-1]
+        self.assertEqual((playback['route'], playback['source'], playback['http_status']), ('range', 'local', 206))
+        config = PeachConfig(data_root=self.root, path=self.root / 'config.toml')
+        payload = bundle_bytes(report={'runtime_diagnostics': snapshot}, config=config, include_scraping=False)
+        with ZipFile(BytesIO(payload)) as bundle:
+            self.assertEqual(json.loads(bundle.read('report.json'))['runtime_diagnostics'], snapshot)
 
     async def test_background_issues_reads_app_and_contract_services_behind_auth(self):
         from peach.metadata_amane import bridge_python
@@ -610,7 +708,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sources.status_code, 200)
         self.assertEqual(sources.json()["offline"], [])
         self.assertIsNone(sources.json()["sources"][0]["online"])
-        health = (await self.client.get("/healthz")).json()["media_mounts"]
+        health = (await self.client.get("http://127.0.0.1/healthz")).json()["media_mounts"]
         self.assertEqual(health["state"], "checking")
         self.assertNotIn("R:/private", json.dumps(health))
         self.assertNotIn(str(self.media_root), json.dumps(health))
@@ -625,7 +723,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         sources = (await self.client.get("/api/sources?t=secret")).json()
         self.assertEqual(sources["offline"], ["local"])
         self.assertEqual(sources["sources"][0]["message"], "本地磁盘：没有权限读取")
-        payload = (await self.client.get("/healthz")).json()
+        payload = (await self.client.get("http://127.0.0.1/healthz")).json()
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["media_mounts"]["warnings"], ["本地磁盘：没有权限读取"])
 
@@ -656,13 +754,16 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
         ) as client:
-            health = await client.get("/healthz")
+            health = await client.get("http://127.0.0.1/healthz")
             self.assertEqual(health.json()["ledger_sync"], "reader")
             self.assertTrue(health.json()["ledger_read_only"])
             self.assertIn("只能浏览", health.json()["ledger_read_only_message"])
             # 同一句另带 code 与参数，页面按界面语言显示。
             self.assertEqual((health.json()["ledger_read_only_message_code"], health.json()["ledger_read_only_message_params"]),
                              ("labels.sync.readOnlyWriter", {"owner": "mac"}))
+            anonymous = (await client.get("/healthz")).json()
+            self.assertEqual(anonymous["ledger_read_only_message_code"], "labels.sync.readOnlyOtherMachine")
+            self.assertEqual(anonymous["ledger_read_only_message_params"], {})
             reviewed = await client.get("/api/review?t=secret")
             self.assertEqual(reviewed.status_code, 200)
             self.assertEqual(reviewed.json()["mirror"]["state"], "live")
@@ -695,7 +796,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
         ) as client:
-            health = (await client.get("/healthz")).json()
+            health = (await client.get("http://127.0.0.1/healthz")).json()
             self.assertEqual(health["ledger_sync"], "disabled")
             self.assertFalse(health["ledger_read_only"])
             allowed = await client.post(
@@ -1379,13 +1480,41 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
         from peach import routes_pages
         with patch.object(routes_pages.sys, "frozen", True, create=True):
-            refused = await self.client.get('/dev/copy-editor.js?t=secret')
+            refused = await self.client.get('http://127.0.0.1/dev/copy-editor.js?t=secret')
             self.assertEqual(refused.status_code, 404)
             page = await self.client.get('/?edit&t=secret', follow_redirects=True)
             self.assertNotIn('data-peach-copy-mode', page.text)
-        refused = await self.client.post('/dev/copy-save?t=secret', json={},
+        refused = await self.client.post('http://127.0.0.1/dev/copy-save?t=secret', json={},
                                          headers={'Origin': 'https://another.example'})
         self.assertEqual(refused.status_code, 403)
+
+    async def test_lan_credentials_do_not_grant_source_editor_access(self):
+        transport = httpx.ASGITransport(app=self.app, client=("192.0.2.10", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url=str(self.client.base_url)) as remote:
+            page = await remote.get('/?edit&t=secret', follow_redirects=True)
+            self.assertEqual(page.status_code, 200)
+            self.assertNotIn('data-peach-copy-mode', page.text)
+            self.assertEqual(page.headers['content-security-policy'], "frame-ancestors 'self'")
+            self.assertEqual((await remote.get('/dev/copy-candidates?text=example')).status_code, 403)
+            response = await remote.post('/dev/copy-save', json={}, headers={'Origin': str(remote.base_url).rstrip('/')})
+            self.assertEqual(response.status_code, 403)
+
+    async def test_health_redacts_network_details_until_the_remote_device_signs_in(self):
+        transport = httpx.ASGITransport(app=self.app, client=("192.0.2.10", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url=str(self.client.base_url)) as remote:
+            health = (await remote.get('/healthz')).json()
+            self.assertTrue(health['ok'])
+            for key in ('media_mounts', 'mdns_address', 'mdns_service_host', 'ledger_writer_origin', 'attention'):
+                self.assertNotIn(key, health)
+            self.assertTrue(all(set(check) == {'status'} for check in health['checks'].values()))
+            self.assertIn('ready', (await remote.get('/healthz?ready=1')).json())
+            self.assertIn('media_mounts', (await remote.get('/healthz', headers={'X-Token': 'secret'})).json())
+
+    async def test_login_redirect_only_keeps_plain_same_site_paths(self):
+        self.assertEqual(routes_auth.safe_next('/detail?id=1#poster'), '/detail?id=1#poster')
+        self.assertEqual(routes_auth.safe_next(None), '/')
+        for character in ('\\', '\t', '\r', '\n'):
+            self.assertEqual(routes_auth.safe_next(f'/library{character}section'), '/')
 
     async def test_copy_editor_exposes_saved_application_state_and_protects_retries(self):
         from unittest.mock import patch
@@ -1400,31 +1529,31 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             path = root / 'web/index.html'
             path.write_text('<p>说明</p>', encoding='utf-8')
             with patch.object(routes_pages, 'PROJECT_ROOT', root):
-                core = await self.client.get('/dev/copy-editor-core.js?t=secret')
+                core = await self.client.get('http://127.0.0.1/dev/copy-editor-core.js?t=secret')
                 self.assertEqual(core.status_code, 200)
                 self.assertEqual(core.text, '/* 核心 */')
-                self.assertEqual((await self.client.get('/dev/copy-editor-core.js')).status_code, 401)
-                candidate, = (await self.client.get('/dev/copy-candidates?t=secret&text=说明')).json()
-                saved = await self.client.post('/dev/copy-save?t=secret',
-                    headers={'Origin': str(self.client.base_url).rstrip('/')},
+                self.assertEqual((await self.client.get('http://127.0.0.1/dev/copy-editor-core.js')).status_code, 401)
+                candidate, = (await self.client.get('http://127.0.0.1/dev/copy-candidates?t=secret&text=说明')).json()
+                saved = await self.client.post('http://127.0.0.1/dev/copy-save?t=secret',
+                    headers={'Origin': 'http://127.0.0.1'},
                     json={'original': '说明', 'replacement': '新说明', 'candidate': candidate})
                 self.assertEqual(saved.status_code, 200)
-                state = await self.client.get('/dev/copy-apply?t=secret')
+                state = await self.client.get('http://127.0.0.1/dev/copy-apply?t=secret')
                 self.assertEqual(state.headers['cache-control'], 'no-store')
                 self.assertEqual(state.json()['state'], 'ready')
                 self.assertEqual(state.json()['id'], saved.json()['apply']['id'])
                 self.assertEqual(path.read_text(encoding='utf-8'), '<p>新说明</p>')
-                self.assertEqual((await self.client.get('/dev/copy-apply')).status_code, 401)
-                refused = await self.client.post('/dev/copy-apply?t=secret', json={}, headers={'Origin': 'https://another.example'})
+                self.assertEqual((await self.client.get('http://127.0.0.1/dev/copy-apply')).status_code, 401)
+                refused = await self.client.post('http://127.0.0.1/dev/copy-apply?t=secret', json={}, headers={'Origin': 'https://another.example'})
                 self.assertEqual(refused.status_code, 403)
                 with patch.object(routes_pages.sys, 'frozen', True, create=True):
-                    self.assertEqual((await self.client.get('/dev/copy-apply?t=secret')).status_code, 404)
-                    self.assertEqual((await self.client.get('/dev/copy-editor-core.js?t=secret')).status_code, 404)
+                    self.assertEqual((await self.client.get('http://127.0.0.1/dev/copy-apply?t=secret')).status_code, 404)
+                    self.assertEqual((await self.client.get('http://127.0.0.1/dev/copy-editor-core.js?t=secret')).status_code, 404)
 
     async def test_bundled_site_icons_require_auth_and_validate_names(self):
         from peach.config import PROJECT_ROOT
         self.assertEqual((await self.client.get('/site-icon/github.png')).status_code, 401)
-        for name in ('javten', 'fc2ppvdb', 'avwikidb', 'minnano-av', 'github'):
+        for name in ('javten', 'fc2ppvdb', 'avwikidb', 'minnano-av', 'github', 'javdb', 'missav'):
             response = await self.client.get(f'/site-icon/{name}.png?t=secret')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.headers['content-type'], 'image/png')
@@ -1862,13 +1991,25 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decided.status_code, 200)
 
     async def test_quality_goal_queue_is_readable_from_management(self):
+        with closing(sqlite3.connect(self.db)) as connection, connection:
+            connection.execute("UPDATE asset SET release_date='2026-08-12' WHERE id=1")
+            connection.execute(
+                "INSERT INTO entity(id,kind,canonical_name,normalized_name) VALUES(3001,'performer','Cast A','cast a')"
+            )
+            connection.execute(
+                "INSERT INTO asset_entity(asset_id,entity_id,role,source) VALUES(1,3001,'performer','test')"
+            )
         saved = await self.client.post(
             "/api/quality-goal?t=secret", json={"id": 1, "wanted": True},
         )
         self.assertEqual(saved.status_code, 200)
         response = await self.client.get("/api/quality-goals?t=secret&limit=20")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["items"][0]["id"], 1)
+        item = response.json()["items"][0]
+        self.assertEqual(item["id"], 1)
+        self.assertEqual(item["performers"], ["Cast A"])
+        self.assertEqual(item["studio"], "Studio A")
+        self.assertEqual(item["release_date"], "2026-08-12")
 
     async def test_metadata_field_candidate_is_approved_through_the_http_contract(self):
         connection = sqlite3.connect(self.db)
@@ -2130,6 +2271,31 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             {"k": "landscape", "n": 1},
         ])
 
+    async def test_home_and_facets_follow_media_root_replacement_without_deleting_assets(self):
+        from contextlib import closing
+        from dataclasses import replace
+        from peach import settings_file
+        with closing(sqlite3.connect(self.db)) as connection, connection:
+            connection.execute("UPDATE asset SET path=? WHERE id=1", (r"R:\Large\Small\one.mp4",))
+            connection.executemany(
+                """INSERT INTO asset(id,location,path,name,medium,first_seen)
+                   VALUES(?,?,?,?,'video','2026-08-14')""",
+                [(2, 'local', r'R:\Large\Old\two.mp4', 'two.mp4'),
+                 (3, 'online', 'https://example.com/three', 'three.mp4')])
+        config = replace(settings_file.active(), present=True, data_root=self.root,
+                         directories={'database': '.'}, locations={'local': (r'R:\Large',)})
+        with patch.object(settings_file, 'active', return_value=config) as active:
+            first = (await self.client.get('/api/items?t=secret')).json()
+            self.assertEqual(first['total'], 3)
+            self.assertEqual((await self.client.get('/api/facets?t=secret')).status_code, 200)
+            active.return_value = replace(config, locations={'local': (r'R:\Large\Small',)})
+            current = (await self.client.get('/api/items?t=secret')).json()
+            self.assertEqual({row['id'] for row in current['items']}, {1, 3})
+            self.assertEqual(current['total'], 2)
+            facets = (await self.client.get('/api/facets?t=secret')).json()
+            self.assertEqual({entry['k']: entry['n'] for entry in facets['locations']}, {'local': 1, 'online': 1})
+            self.assertEqual((await self.client.get('/api/item?id=2&t=secret')).status_code, 200)
+
     async def test_global_facets_supply_recommendations_for_an_untagged_detail(self):
         connection = sqlite3.connect(self.db)
         connection.execute(
@@ -2274,6 +2440,138 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([ref["user_created"] for ref in item["entity_refs"]["performer"] if ref["name"] == "自建艺人"], [True])
         stale = await self.client.post("/api/item-edit?t=secret", json={**body, "expected_revision": -1})
         self.assertEqual(stale.status_code, 409)
+
+    async def test_catalog_assignment_search_displays_file_path_only_for_assignment(self):
+        catalog = (await self.client.get("/api/items?t=secret&limit=1")).json()["items"][0]
+        params = {"q": catalog["name"], "limit": 10, "t": "secret"}
+        denied = await self.client.get("/api/catalog-membership/videos", params={"q": catalog["name"]})
+        self.assertEqual(denied.status_code, 401)
+        assignment = await self.client.get("/api/catalog-membership/videos", params=params)
+        self.assertEqual(assignment.status_code, 200, assignment.text)
+        item = next(item for item in assignment.json()["items"] if item["id"] == catalog["id"])
+        self.assertIn(item["name"], item["file_path"])
+        self.assertNotIn("file_path", catalog)
+        self.assertNotIn("path", catalog)
+
+    async def test_catalog_membership_creates_empty_profiles_and_applies_only_the_confirmed_video_plan(self):
+        endpoint = "/api/catalog-membership"
+        create = {"operation": "create", "kind": "performer", "name": "手动档案",
+                  "aliases": ["手动别名"], "description": "手动填写的简介"}
+        denied = await self.client.post(endpoint, json=create)
+        self.assertEqual(denied.status_code, 401)
+        created = await self.client.post(endpoint + "?t=secret", json=create)
+        self.assertEqual(created.status_code, 200, created.text)
+        entity_id = created.json()["id"]
+        profile = (await self.client.get(f"/api/entity?t=secret&kind=performer&id={entity_id}")).json()
+        self.assertEqual(profile["user_aliases"], ["手动别名"])
+        self.assertEqual(profile["metadata"]["user_profile_description"], create["description"])
+        directory = await self.client.get("/api/index", params={"t": "secret", "kind": "performers", "q": create["name"]})
+        self.assertEqual(directory.status_code, 200, directory.text)
+        self.assertEqual([(row["entity_id"], row["n"]) for row in directory.json()["items"]], [(entity_id, 0)])
+
+        selection = {"kind": "performer", "entity_ids": [entity_id], "asset_ids": [1]}
+        preview = await self.client.post(endpoint + "/preview?t=secret", json=selection)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        plan = preview.json()
+        self.assertEqual((plan["changed"], plan["conflicts"]), (1, 0))
+        edited = await self.client.post("/api/item-edit?t=secret", json={"id": 1, "fields": {"title": "新标题"}})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        stale = await self.client.post(endpoint + "?t=secret", json={**selection, "operation": "add", "token": plan["token"]})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        fresh = (await self.client.post(endpoint + "/preview?t=secret", json=selection)).json()
+        saved = await self.client.post(endpoint + "?t=secret", json={**selection, "operation": "add", "token": fresh["token"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        detail = (await self.client.get("/api/item?t=secret&id=1")).json()
+        self.assertIn(entity_id, [ref["id"] for ref in detail["entity_refs"]["performer"]])
+        repeated = (await self.client.post(endpoint + "/preview?t=secret", json=selection)).json()
+        self.assertEqual((repeated["changed"], repeated["unchanged"]), (0, 1))
+
+    async def test_catalog_profile_edit_applies_fields_together_and_preserves_the_old_name(self):
+        endpoint = "/api/catalog-membership?t=secret"
+        created = await self.client.post(endpoint, json={
+            "operation": "create", "kind": "performer", "name": "初始名称",
+            "aliases": ["初始别名"], "description": "初始简介",
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        entity_id = created.json()["id"]
+        edit = {
+            "operation": "edit-profile", "kind": "performer", "id": entity_id,
+            "expected": {"name": "初始名称", "aliases": ["初始别名"], "description": "初始简介"},
+            "name": "正式名称", "aliases": ["正式名称", "另一写法"], "description": "新简介",
+            "details": {
+                "revision": "", "fields": {"birth_date": "1990-01-01", "height_cm": "165"},
+                "links": {"user:dc87aac8-ec2b-4dd9-979e-27e1e3723f57":
+                          {"label": "官网", "url": "https://example.com/profile"}},
+            },
+        }
+        saved = await self.client.post(endpoint, json=edit)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        stale = await self.client.post(endpoint, json={**edit, "description": "过期简介"})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        profile = (await self.client.get(f"/api/entity?t=secret&kind=performer&id={entity_id}")).json()
+        self.assertEqual(profile["canonical_name"], "正式名称")
+        self.assertIn("初始名称", profile["aliases"])
+        self.assertNotIn("初始别名", profile["aliases"])
+        self.assertEqual(profile["metadata"]["user_profile_description"], "新简介")
+        self.assertEqual(profile["profile"]["height"], 165)
+        self.assertEqual(profile["profile"]["birth_date"], "1990-01-01")
+        self.assertEqual(profile["links"][0]["url"], "https://example.com/profile")
+
+    async def test_catalog_membership_skips_an_existing_studio_and_assigns_multiple_tags(self):
+        endpoint = "/api/catalog-membership"
+        await self.client.post("/api/item-edit?t=secret", json={"id": 1, "fields": {"studio": {"name": "原厂牌"}}})
+        studio = (await self.client.post(endpoint + "?t=secret", json={
+            "operation": "create", "kind": "studio", "name": "其他厂牌",
+        })).json()
+        checked = await self.client.post(endpoint + "/preview?t=secret", json={
+            "kind": "studio", "entity_ids": [studio["id"]], "asset_ids": [1],
+        })
+        self.assertEqual(checked.status_code, 200, checked.text)
+        self.assertEqual((checked.json()["changed"], checked.json()["conflicts"]), (0, 1))
+        tags = []
+        for name in ("批量标签甲", "批量标签乙"):
+            created = await self.client.post(endpoint + "?t=secret", json={"operation": "create", "kind": "tag", "name": name})
+            self.assertEqual(created.status_code, 200, created.text)
+            tags.append(created.json()["id"])
+        selection = {"kind": "tag", "entity_ids": tags, "asset_ids": [1]}
+        plan = (await self.client.post(endpoint + "/preview?t=secret", json=selection)).json()
+        saved = await self.client.post(endpoint + "?t=secret", json={**selection, "operation": "add", "token": plan["token"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        item = (await self.client.get("/api/item?t=secret&id=1")).json()
+        self.assertEqual(item["studio"], "原厂牌")
+        self.assertTrue({"批量标签甲", "批量标签乙"}.issubset({tag["k"] for tag in item["tags"]}))
+
+    async def test_catalog_membership_adds_only_the_selected_folder_and_its_requested_subfolders(self):
+        from dataclasses import replace
+        from peach import media_folders, settings_file
+        with closing(sqlite3.connect(self.db)) as connection, connection:
+            connection.execute("UPDATE asset SET path=? WHERE id=1", (r"R:\Shelf\Titles\one.mp4",))
+            connection.executemany(
+                "INSERT INTO asset(id,location,path,name,medium,first_seen) VALUES(?, 'local', ?, ?, 'video', '2026-08-14')",
+                [(2, r"R:\Shelf\Titles\Sub\two.mp4", "two.mp4"),
+                 (3, r"R:\Shelf\Titles-old\three.mp4", "three.mp4")])
+        config = replace(settings_file.active(), present=True, data_root=self.root,
+                         directories={"database": "."}, locations={"local": (r"R:\Shelf",)})
+        endpoint = "/api/catalog-membership"
+        created = await self.client.post(endpoint + "?t=secret", json={
+            "operation": "create", "kind": "series", "name": "测试系列",
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        selection = {"kind": "series", "entity_ids": [created.json()["id"]],
+                     "folder": media_folders.folder_id("local", r"R:\Shelf\Titles")}
+        with patch.object(settings_file, "active", return_value=config):
+            direct = await self.client.post(endpoint + "/preview?t=secret", json={**selection, "recursive": False})
+            self.assertEqual(direct.status_code, 200, direct.text)
+            self.assertEqual(direct.json()["changed"], 1)
+            nested = await self.client.post(endpoint + "/preview?t=secret", json=selection)
+            self.assertEqual(nested.status_code, 200, nested.text)
+            self.assertEqual(nested.json()["changed"], 2)
+            saved = await self.client.post(endpoint + "?t=secret", json={
+                **selection, "operation": "add", "token": nested.json()["token"],
+            })
+            self.assertEqual(saved.status_code, 200, saved.text)
+        with closing(sqlite3.connect(self.db)) as connection:
+            self.assertEqual(connection.execute("SELECT id FROM asset WHERE series='测试系列' ORDER BY id").fetchall(), [(1,), (2,)])
 
     async def test_item_cover_upload_and_restore_are_authenticated(self):
         from io import BytesIO
@@ -2479,7 +2777,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(10):
             wrong = await self.client.post("/login", content="token=wrong&next=%2Fstats", headers=form)
             self.assertEqual(wrong.status_code, 401)
-        limited = await self.client.post("/login", content="token=wrong&next=%2Fstats", headers=page)
+        limited = await self.client.post("/login?next=%2Fstats", content="token=wrong&next=%2Fstats", headers=page)
         self.assertEqual(limited.status_code, 429)
         self.assertEqual(limited.headers["retry-after"], "60")
         self.assertTrue(limited.headers["content-type"].startswith("text/html"))
@@ -2488,6 +2786,22 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         limited = await self.client.post("/login", content="token=secret&next=%2Fstats", headers=form)
         self.assertEqual(limited.status_code, 429)
         self.assertEqual(limited.json(),{"error": "尝试次数较多，请一分钟后重试", "message_code": "api.auth.tooManyAttempts", "message_params": {}})
+
+    async def test_login_bounds_streaming_form_and_field_count(self):
+        routes_auth._ATTEMPTS.clear()
+        self.addCleanup(routes_auth._ATTEMPTS.clear)
+
+        async def chunks():
+            yield b"token=" + b"x" * (routes_auth._LOGIN_FORM_LIMIT - len(b"token="))
+            yield b"x"
+
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        large = await self.client.post("/login", content=chunks(), headers=form)
+        self.assertEqual(large.status_code, 413)
+        self.assertEqual(large.json()["message_code"], "api.auth.loginFormTooLarge")
+        crowded = await self.client.post("/login", content="k=v&" * routes_auth._LOGIN_FORM_FIELDS + "k=v", headers=form)
+        self.assertEqual(crowded.status_code, 400)
+        self.assertEqual(crowded.json()["message_code"], "api.auth.loginFormInvalid")
 
     async def test_index_directory_urls_keep_query_and_use_canonical_path(self):
         await self.client.post('/login', content='token=secret&next=%2F',
@@ -2880,6 +3194,15 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(facts.json(), {'qualities': [{'height': 720, 'label': '720p'}], 'size': len(body)})
             resolve.side_effect = FollowMediaUnavailable('errors.followStream.mediaUrlUnavailable')
             offline = await self.client.get('/follow-qualities?id=9&t=secret')
+            with patch.object(self.app.state.playback_loudness, "result", return_value=(-2.0, "ready")) as measure:
+                loudness = "/api/playback-loudness?id=9&source=follow&t=secret"
+                cached = await self.client.get(loudness)
+                self.assertEqual(cached.json(), {"gain_db": -2.0, "status": "ready"})
+                self.assertEqual(measure.call_args.args[1].read_bytes(), body)
+                self.assertEqual(measure.call_args.kwargs, {"prepare": False})
+                other_quality = await self.client.post(loudness + "&quality=720")
+                self.assertEqual(other_quality.json(), {"gain_db": None, "status": "unavailable"})
+                measure.assert_called_once()
         self.assertEqual(offline.json(), {'qualities': [], 'size': len(body)})
         self.assertEqual(requests, ['GET'])
 
@@ -3482,11 +3805,14 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(local_playback, 'available', return_value=True), \
                 patch.object(local_playback, 'installed', return_value={'vlc': ('VLC', '/private/vlc')}), \
                 patch('peach.web_local_access.local_client', return_value=True), \
-                patch.object(local_playback, 'open_media') as launch:
+                patch.object(local_playback, 'open_media') as launch, \
+                patch.object(local_playback, 'open_custom_media', return_value=False) as custom:
             options = await self.client.get('/api/local-players', headers=headers)
             self.assertEqual(options.json(), {'players': [
                 {'id': 'default', 'label': '系统默认播放器', 'label_code': 'labels.routesMedia.defaultPlayer'},
-                {'id': 'vlc', 'label': 'VLC'}]})
+                {'id': 'vlc', 'label': 'VLC'},
+                {'id': 'custom', 'label': '自定义播放器…', 'label_code': 'labels.routesMedia.customPlayer'},
+            ]})
             result = await self.client.post('/api/local-playback?id=1&player=vlc', json={}, headers=headers)
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(launch.call_args.args[1], 'vlc')
@@ -3494,11 +3820,20 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             missing = await self.client.post('/api/local-playback?id=999999', json={}, headers=headers)
             self.assertEqual(missing.status_code, 404)
             launch.assert_not_called()
+            cancelled = await self.client.post('/api/local-playback?id=1&player=custom', json={}, headers=headers)
+            self.assertEqual(cancelled.status_code, 200, cancelled.text)
+            self.assertEqual(cancelled.json(), {'opened': False})
+            custom.assert_called_once()
+            custom.reset_mock()
             forwarded = {**headers, 'X-Forwarded-For': '192.0.2.1'}
             self.assertEqual((await self.client.get('/api/local-players', headers=forwarded)).json(), {'players': []})
             self.assertEqual((await self.client.post('/api/local-playback?id=1', json={}, headers=forwarded)).status_code, 403)
             remote = {**headers, 'Origin': 'https://attacker.example'}
             self.assertEqual((await self.client.post('/api/local-playback?id=1', json={}, headers=remote)).status_code, 403)
+            for denied in (forwarded, remote):
+                rejected = await self.client.post('/api/local-playback?id=1&player=custom', json={}, headers=denied)
+                self.assertEqual(rejected.status_code, 403)
+            custom.assert_not_called()
             launch.assert_not_called()
             with patch.object(local_playback, 'available', return_value=False):
                 self.assertEqual((await self.client.get('/api/local-players', headers=headers)).json(), {'players': []})
@@ -3604,12 +3939,29 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.json()["segment_seconds"], 6)
         self.assertIn("/stream/hls/1/index.m3u8?session=hls-test", plan.json()["src"])
 
-        playlist = await self.client.get(
-            "/stream/hls/1/index.m3u8?session=hls-test&t=secret",
-        )
+        with patch.object(self.app.state.hls_service, 'plan', side_effect=AssertionError('recomputed plan')):
+            playlist = await self.client.get(
+                "/stream/hls/1/index.m3u8?session=hls-test&t=secret",
+            )
         self.assertEqual(playlist.status_code, 200)
         self.assertEqual(playlist.headers["content-type"], "application/vnd.apple.mpegurl")
         self.assertEqual(playlist.text.count("#EXTINF:"), 3)
+
+    async def test_playback_loudness_reads_and_prepares_only_local_video(self):
+        with patch.object(self.app.state.playback_loudness, "result", return_value=(-4.25, "ready")) as lookup:
+            path = "/api/playback-loudness?id=1&t=secret"
+            for method in ("GET", "POST"):
+                found = await self.client.request(method, path)
+                self.assertEqual(found.status_code, 200)
+                self.assertEqual(found.json(), {"gain_db": -4.25, "status": "ready"})
+                self.assertCountEqual(found.headers["cache-control"].split(", "), ("private", "no-store"))
+                self.assertEqual(lookup.call_args.kwargs, {"prepare": method == "POST"})
+            with closing(sqlite3.connect(self.db)) as connection, connection:
+                connection.execute("UPDATE asset SET location='115' WHERE id=1")
+            remote = await self.client.post(path)
+            self.assertEqual(remote.status_code, 200)
+            self.assertEqual(remote.json(), {"gain_db": None, "status": "unavailable"})
+            self.assertEqual(lookup.call_count, 2)
 
     async def test_incompatible_video_uses_time_slices_without_whole_movie_conversion(self):
         con = sqlite3.connect(self.db)
@@ -3751,7 +4103,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(playlist.text.count("#EXTINF:"), 3)
 
     async def test_browser_reported_hevc_decoding_plays_the_original(self):
-        """浏览器报能解 HEVC：计划回 Range，`/stream` 地址带上同一份能力；只差音轨时标成换封装。"""
+        """HEVC 能直放时走 Range；需要转换音轨时先分段，有可用整片缓存后走 Range。"""
         from peach.ffmpeg import BinaryChoice
         from peach.transcodes import _MediaProfile
         service = self.app.state.transcode_service
@@ -3762,16 +4114,22 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(service, "_probe",
                                  return_value=_MediaProfile("hevc", "yuv420p", audio, 13.5, codec_tag="hvc1")):
                 service._native_profiles.clear()
-                plan = (await self.client.get(
-                    "/api/stream-plan?id=1&session=s&decode=hevc,hevc10,bogus&t=secret")).json()
+                request = "/api/stream-plan?id=1&session=s&decode=hevc,hevc10,bogus&t=secret"
+                plan = (await self.client.get(request)).json()
+                if audio == "ac3":
+                    self.assertEqual(plan["protocol"], "hls")
+                    cached = service._cache_target(1, self.media_file.stat(), 0, copy=True)
+                    cached.parent.mkdir(parents=True, exist_ok=True)
+                    cached.write_bytes(b"cached MP4")
+                    plan = (await self.client.get(request)).json()
                 self.assertEqual((plan["protocol"], plan["reason"]), ("range", reason))
                 self.assertEqual(plan["src"], "/stream?id=1&session=s&decode=hevc,hevc10")
                 service._native_profiles.clear()
                 plain = (await self.client.get("/api/stream-plan?id=1&session=s&t=secret")).json()
                 self.assertEqual(plain["protocol"], "hls")
 
-    async def test_transport_stream_with_h264_is_remuxed_without_reporting_capabilities(self):
-        """`.ts` 里是 H.264：不报解码能力也走整片换封装（Range），HEVC 没报能力仍走转码分片。"""
+    async def test_transport_stream_uses_segments_until_a_decodable_copy_is_cached(self):
+        """TS 可以分段起播，整片缓存只交给能解相应视频编码的浏览器。"""
         ts = self.media_root / "recording.ts"
         ts.write_bytes(b"ts-source")
         con = sqlite3.connect(self.db)
@@ -3791,10 +4149,19 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(service.resolver, "ffprobe", return_value=BinaryChoice(Path("ffprobe"), "test")), \
                     patch.object(service, "_probe", return_value=_MediaProfile(codec, "yuv420p", "aac", 13.5)):
                 service._native_profiles.clear()
-                plan = (await self.client.get("/api/stream-plan?id=4&session=s&t=secret")).json()
+                request = "/api/stream-plan?id=4&session=s&t=secret"
+                cached = service._cache_target(4, ts.stat(), 0, copy=True)
+                cached.unlink(missing_ok=True)
+                cold = (await self.client.get(request)).json()
+                self.assertEqual(cold["protocol"], "hls")
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(b"cached MP4")
+                plan = (await self.client.get(request)).json()
                 self.assertEqual(plan["protocol"], protocol)
                 if reason:
-                    self.assertEqual((plan["reason"], plan["src"]), (reason, "/stream?id=4&session=s"))
+                    self.assertEqual((plan["reason"], plan["mime_type"]), (reason, "video/mp4"))
+                    streamed = await self.client.get(plan["src"] + "&t=secret", headers={"Range": "bytes=0-5"})
+                    self.assertEqual((streamed.status_code, streamed.content), (206, b"cached"))
 
     async def test_unprobeable_file_without_duration_gets_range_and_a_404_playlist(self):
         """moov 缺失的文件 ffprobe 读不出、账本也没时长：计划回 Range，播放列表回 404，不是 500。"""
@@ -4086,6 +4453,21 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(response.status_code, 200)
         reveal.assert_called_once_with(source)
+
+    async def test_headless_reveal_returns_position_without_probing_media(self):
+        self._seed_photo()
+        with patch('peach.nas_directories.available', return_value=False), \
+                patch('peach.media_io.bounded', side_effect=AssertionError('must not probe')):
+            response = await self.client.post('/api/reveal', headers={'X-Token': 'secret'}, json={'id': 9})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['mode'], 'server')
+        self.assertEqual(response.json()['id'], 9)
+
+    async def test_media_directory_requires_authentication(self):
+        with patch('peach.web_media_directory.media_io._request') as reader:
+            response = await self.client.get('/api/media-directory')
+        self.assertEqual(response.status_code, 401)
+        reader.assert_not_called()
 
     async def test_reveal_answers_within_the_deadline_when_the_drive_is_stuck(self):
         """文件所在的盘答不上：回 503 说明盘没响应，不当成文件已删，也不把请求挂住。"""
@@ -4425,7 +4807,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.aclose)
 
     async def test_health_reports_the_unconfigured_state_instead_of_failing(self):
-        response = await self.client.get("/healthz")
+        response = await self.client.get("http://127.0.0.1/healthz")
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertTrue(body["ok"])
@@ -4437,7 +4819,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(self.app.state.web_contract.downloads._thread)
             self.assertFalse(self.app.state.follow_scheduler._started)
             self.assertFalse(self.app.state.web_contract.feed_scheduler._started)
-            response = await self.client.get("/healthz")
+            response = await self.client.get("http://127.0.0.1/healthz")
             self.assertEqual(response.status_code, 200)
             self.assertFalse(response.json()["configured"])
             self.assertFalse(self.settings.db_path.exists())
@@ -4451,8 +4833,10 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
                            page_path=ROOT / "web/index.html", secrets_root=database.parent / "secrets",
                            tunnel_state_root=database.parent / "tunnel-state",
                            tunnel_log_root=database.parent / "logs")
+        # 生命周期用例验证启动与退出。实际种子导入由后继测试使用临时种子包验证。
         with patch("peach.settings_file.load_config", return_value=config), \
                 patch("peach.routes_configuration.managed_configuration", return_value=False), \
+                patch("peach.seed_followup.plan", return_value=[]), \
                 self.assertNoLogs("peach", level="ERROR"):
             app = create_app(settings)
             async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -4484,8 +4868,8 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNone(app.state.web_contract.downloads._thread)
                         self.assertFalse(app.state.follow_scheduler._started)
                         self.assertFalse(app.state.web_contract.feed_scheduler._started)
-                        self.assertEqual((await client.get("/healthz")).status_code, 200)
-                        ready = await client.get("/healthz?ready=1")
+                        self.assertEqual((await client.get("http://127.0.0.1/healthz")).status_code, 200)
+                        ready = await client.get("http://127.0.0.1/healthz?ready=1")
                         self.assertEqual(ready.status_code, 503)
                         self.assertFalse(ready.json()["ready"])
                         for path in ('/', '/settings/library'):
@@ -4505,7 +4889,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(app.state.web_contract.downloads._thread)
             self.assertTrue(app.state.follow_scheduler._started)
             self.assertTrue(app.state.web_contract.feed_scheduler._started)
-            ready = await client.get('/healthz?ready=1')
+            ready = await client.get('http://127.0.0.1/healthz?ready=1')
             self.assertEqual(ready.status_code, 200)
             self.assertTrue(ready.json()['ready'])
         self.assertIsNone(app.state.web_contract.downloads._thread)
@@ -4522,7 +4906,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
             async with self.ledger_client(database) as (app, client):
                 self.assertTrue(app.state.ledger_background_deferred)
                 self.assertIsNone(app.state.web_contract.downloads._thread)
-                ready = await client.get('/healthz?ready=1')
+                ready = await client.get('http://127.0.0.1/healthz?ready=1')
                 self.assertEqual(ready.status_code, 200)
                 self.assertTrue(ready.json()['background_deferred'])
                 update_tasks.release(database, token)
@@ -4555,8 +4939,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
             invoked.set()
             return {'status': 'complete'}
         with patch('peach.settings_file.active', return_value=config), patch(
-                'peach.web_library_processing.process_library', side_effect=process), patch(
-                'peach.seed_followup.plan', return_value=[]):
+                'peach.web_library_processing.process_library', side_effect=process):
             async with self.ledger_client(database) as (app, _client):
                 self.assertTrue(await asyncio.to_thread(invoked.wait, 5))
                 thread = app.state.web_contract.library_processing_job.thread
@@ -4611,11 +4994,11 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
         async with self.ledger_client(database) as (app, client):
             self.assertIsNone(app.state.web_contract.downloads._thread)
             fresh_ledger(parent)
-            response = await client.get("/healthz?ready=1")
+            response = await client.get("http://127.0.0.1/healthz?ready=1")
             self.assertEqual(response.status_code, 503)
             self.assertFalse(response.json()["checks"]["background"])
         async with self.ledger_client(database) as (app, client):
-            response = await client.get("/healthz?ready=1")
+            response = await client.get("http://127.0.0.1/healthz?ready=1")
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["checks"]["background"])
             self.assertIsNotNone(app.state.web_contract.downloads._thread)
@@ -4699,7 +5082,7 @@ class UnconfiguredMachineTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
         ) as client:
-            self.assertTrue((await client.get("/healthz")).json()["configured"])
+            self.assertTrue((await client.get("http://127.0.0.1/healthz")).json()["configured"])
 
 
 #: 不挂鉴权依赖的路由，以及每一条为什么必须公开。每一项都逐条核实过，新加的路由
@@ -4712,11 +5095,12 @@ PUBLIC_ROUTES = {
     # 登录页自己。要口令才能打开输入口令的那一页，就没有人能登录了。
     ("GET", "/login"),
     ("POST", "/login"),
-    # 首次运行页的读题与提交。这台机器那时还没有口令可验；两条共用
+    # 首次运行页的读题、挂载软件状态与提交。这台机器还没有口令可验；这些入口共用
     # `routes_pages._setup_guard`：已配置过就 404、非回环调用方 403、独立包的非回环
     # 主机名 403；提交再看 Origin（403）与设置文件已存在（409）。配置完成后读题也是 404，
     # 平台、打包形态与挂载软件这些运行事实不外露。
     ("GET", "/api/setup/questions"),
+    ("GET", "/api/setup/mount-dependencies"),
     ("POST", "/api/setup"),
     ("POST", "/api/setup/restore"),
     # Docker 首次访问设置的提交（ADR-0149）。这时还没有访问策略，没有密码可验；只在 Docker 且
@@ -4795,6 +5179,9 @@ class RouteAuthContractTests(unittest.TestCase):
             follow_state_root=root / "state"))
         cls.guards = {getattr(routes_auth, name) for name in cls.GUARD_NAMES}
         cls.special_guards = {
+            ("GET", routes_feedback.ENVIRONMENT_PATH): routes_feedback.require_feedback_environment,
+            ("GET", routes_feedback.DIAGNOSTICS_PATH): routes_feedback.require_feedback_diagnostics,
+            ("POST", routes_feedback.PATH): routes_feedback.require_feedback_submission,
             ("GET", "/api/jav-browser"): routes_jav_browser.browser_client,
             ("GET", "/api/jav-browser/active"): routes_jav_browser.browser_client,
             ("GET", "/api/jav-browser/identify"): routes_jav_browser.browser_client,
@@ -4831,7 +5218,7 @@ class RouteAuthContractTests(unittest.TestCase):
                          "新路由没挂 routes_auth 的 require_* 依赖；确实该公开就写进 "
                          "PUBLIC_ROUTES 并注明理由")
 
-    def test_browser_addition_requires_its_scoped_bearer_dependency(self):
+    def test_special_routes_require_their_scoped_auth_dependency(self):
         for key, guard in self.special_guards.items():
             with self.subTest(route=key):
                 self.assertIn(guard, self.routes[key])

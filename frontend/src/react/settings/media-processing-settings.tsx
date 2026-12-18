@@ -1,12 +1,12 @@
 /* 这台机器的媒体处理偏好，两张卡读写同一个 `['media-processing']` 键：
  * - 「视频预览」（「媒体库与入库」）：为本地视频生成九宫格与时间轴预览的总开关、时间轴档位与抽帧解码方式。
  *   总开关在前，依赖它的档位次之，少改的解码方式最后。
- * - 「视频播放」（「应用与维护」）：播放时整片与 HLS 转码的编解码方式与画质上限。它管的是这台电脑的硬件，
- *   和开机自启同属本机运行，不放在设置弹窗的界面偏好里（ADR-0103）。 */
+ * - 「视频播放」：播放时整片与 HLS 转码的编解码方式与画质上限。两张卡都在「媒体库与入库」。 */
 import { useQuery } from '@tanstack/react-query';
+import { RiCodeSSlashLine, RiCpuLine } from '@remixicon/react';
 import { SettingsRow } from '@/components/application/settings/settings-rows';
 import { Switch } from '@/components/base/switch/switch';
-import { Select, SelectItem } from '@/components/base/select/select';
+import { Select, SelectItem } from '../components/select';
 
 import { apiSend, errorMessage } from '../../api';
 import { queryClient } from '../query';
@@ -54,8 +54,8 @@ export function MediaProcessingSettings({ receipt }: { receipt(message: string):
                   receipt(t('settings:videoPreview.decodingSaved'));
                 });
               }}>
-              <SelectItem id="auto">{t('settings:videoProcessing.autoHardwareFirst')}</SelectItem>
-              <SelectItem id="software">{t('settings:videoPreview.softwareDecoding')}</SelectItem>
+              <SelectItem id="auto" glyph={RiCpuLine}>{t('settings:videoProcessing.autoHardwareFirst')}</SelectItem>
+              <SelectItem id="software" glyph={RiCodeSSlashLine}>{t('settings:videoPreview.softwareDecoding')}</SelectItem>
             </Select>
           </div>
         </SettingsRow>
@@ -77,7 +77,7 @@ export function PlaybackTranscodeSettings({ receipt }: { receipt(message: string
   return (
     <Section guide="transcode" title={t('settings:transcoding.title')}>
       <Rows>
-        <SettingsRow label={t('settings:transcoding.mode')} description={t('settings:transcoding.modeHelp')}>
+        <SettingsRow label={t('settings:transcoding.mode')}>
           <div id="playbackAccelerationSetting">
             <Select aria-label={t('settings:transcoding.mode')} selectedKey={policy.data?.playback_acceleration || 'auto'}
               isDisabled={blocked}
@@ -89,8 +89,8 @@ export function PlaybackTranscodeSettings({ receipt }: { receipt(message: string
                   receipt(t('settings:playbackTranscode.saved'));
                 });
               }}>
-              <SelectItem id="auto">{t('settings:videoProcessing.autoHardwareFirst')}</SelectItem>
-              <SelectItem id="software">{t('settings:playbackTranscode.software')}</SelectItem>
+              <SelectItem id="auto" glyph={RiCpuLine}>{t('settings:videoProcessing.autoHardwareFirst')}</SelectItem>
+              <SelectItem id="software" glyph={RiCodeSSlashLine}>{t('settings:playbackTranscode.software')}</SelectItem>
             </Select>
           </div>
         </SettingsRow>

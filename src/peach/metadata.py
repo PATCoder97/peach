@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from .catalog_rules import (
     DIGIT_LABEL_PATTERN, SUFFIXED_CODE_PATTERN, same_release_code, code_query_variants, code_serial_pattern,
     normalise_code_key, tokyo_hot_code)
-from .genre_taxonomy import map_genres, unmapped_genre_warning
+from .genre_taxonomy import map_genres, source_genres, unmapped_genre_warning
 from .http import body_text
-from .javdb import LOGIN as JAVDB_LOGIN_PAGE
+from .javdb import login_page as javdb_login_page
 from .entities import (
     FORMER_PREFIX,
     KANA,
@@ -110,7 +110,7 @@ class MetadataProviderError(RelayableError, RuntimeError):
 CREDENTIAL_STATUS_CODES = frozenset({401})
 
 #: 成因不止一种的状态码。403 在本项目的实测里多半不是凭据问题而是出口 IP 被封：
-#: `docs/SOURCING.md` 记着 javbus 与 minnano-av 都发生过，javdb 那次封了 3～7 日，
+#: javbus 与 minnano-av 都发生过，javdb 那次封了 3～7 日，
 #: 页面直接建议换节点。换 Cookie 对这一半没有用，只能等或换出口。响应本身分不开
 #: 这两种成因，所以措辞不替用户下结论——「本批停止该来源」这个动作对两种都对，
 #: 「换一份凭据」这句话只对其中一种。
@@ -135,7 +135,7 @@ LOGIN_LOCATIONS = re.compile(
 #: 站方自己给出的登录页标记。只认页面身份这种固定结构，不按「正文里出现登录二字」
 #: 猜——搜索结果页和页脚都会出现那两个字。javdb 那条判据留在 `peach.javdb`，
 #: 采集脚本按页判「这一页是不是登录墙」用的是同一份。
-_AUTH_PAGE_MARKERS = ((JAVDB_LOGIN_PAGE, "labels.metadata.authWall.javdbLoginPage"),)
+_AUTH_PAGE_MARKERS = ((javdb_login_page, "labels.metadata.authWall.javdbLoginPage"),)
 
 
 def auth_wall(*, status_code: int = 0, final_url: str = "", body: bytes | str = b"") -> dict | None:
@@ -154,8 +154,8 @@ def auth_wall(*, status_code: int = 0, final_url: str = "", body: bytes | str = 
     if path and LOGIN_LOCATIONS.search(path):
         return {"code": "labels.metadata.authWall.redirect", "params": {"path": path, "advice": _ADVICE}}
     text = body_text(body) if isinstance(body, bytes) else str(body)
-    for pattern, page in _AUTH_PAGE_MARKERS:
-        if pattern.search(text):
+    for matches_page, page in _AUTH_PAGE_MARKERS:
+        if matches_page(text):
             return {"code": "labels.metadata.authWall.loginPage", "params": {"page": {"code": page}, "advice": _ADVICE}}
     if status_code in AMBIGUOUS_AUTH_STATUS_CODES:
         return {"code": "labels.metadata.authWall.ambiguous", "params": {"status": status_code}}
@@ -575,7 +575,7 @@ def extract_catalog_evidence(payload: dict) -> dict[str, dict]:
     return {field: with_codes(value) for field, value in out.items() if candidate_text_is_valid(value)}
 
 
-def extract_peach_fields(payload: dict, genre_decisions=None) -> dict[str, dict]:
+def extract_peach_fields(payload: dict, genre_decisions=None, *, source_tags=False) -> dict[str, dict]:
     """Map raw provider data to reviewable Peach truth-field candidates.
 
     `genre_decisions` 是用户在复核页收录过的来源 genre（见 `genre_taxonomy.map_genres`）。
@@ -617,12 +617,16 @@ def extract_peach_fields(payload: dict, genre_decisions=None) -> dict[str, dict]
     # Peach 还没决定怎么归类」伪装成「来源没给标签」，正是官方 tag 长期缺口的成因。
     # 原文另存一份结构化的：复核页要拿它做「收录成哪个中文标签」的按钮，从那句中文
     # 提示里再拆回词来是把显示当接口用。
-    mapped, unmapped = map_genres(payload.get("genres") or [], genre_decisions)
+    genres = payload.get("genres") or []
+    mapped, unmapped = (
+        (source_genres(genres, genre_decisions), []) if source_tags else map_genres(genres, genre_decisions)
+    )
     if mapped or unmapped:
         out["tags"] = {
             "value": mapped,
             "display_value": "、".join(mapped),
             "unmapped_genres": unmapped,
             "warnings": [unmapped_genre_warning(unmapped)] if unmapped else [],
+            **({"source_tags_original": True} if source_tags else {}),
         }
     return {field: with_codes(value) for field, value in out.items() if candidate_text_is_valid(value)}

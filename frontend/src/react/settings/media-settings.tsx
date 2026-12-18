@@ -9,9 +9,9 @@ import { useQuery } from '@tanstack/react-query';
 
 import { Button } from '@/components/base/buttons/button';
 import { LinkButton } from '@/components/base/buttons/link-button';
-import { Checkbox } from '@/components/base/checkbox/checkbox';
 import { Input } from '@/components/base/input/input';
-import { Select, SelectItem } from '@/components/base/select/select';
+import { Select, SelectItem } from '../components/select';
+import { Switch } from '@/components/base/switch/switch';
 import { ConnectionStatus } from '../components/connection-status';
 
 import { ApiError, apiSend, errorMessage } from '../../api';
@@ -22,10 +22,15 @@ import { cardClass } from '../components/card';
 import { queryClient } from '../query';
 import { RESTART_REDIRECT_MS } from '../restart-redirect';
 import { CloudDriveGuide } from './clouddrive-guide';
+import { useMissingMountDependencies } from './use-mount-dependencies';
 import { CloudProxySettings } from './cloud-proxy-settings';
 import { CONFIGURATION_KEY, fetchConfiguration } from './configuration';
 import { MEDIA_PROCESSING_KEY, fetchMediaProcessing } from '../settings-panel/settings-data';
-import { groupRoot } from './configuration-panel';
+import { ConfigurationContents } from './configuration-contents';
+import { useCheckReceipt } from './use-check-receipt';
+import { CodePatternSettings } from './code-pattern-settings';
+import { MediaProcessingSettings, PlaybackTranscodeSettings } from './media-processing-settings';
+import { TaskSpeedSettings } from './service-preferences';
 import {
   FolderField, FolderFieldLine, FolderRow, isCloudSource, MEDIA_SOURCES, MediaReadPolicy, MediaReadPolicyHelp, SourceSelect, sourceMark,
   useFolderRows,
@@ -71,7 +76,7 @@ const pickFolder = async (initial: string) =>
 
 interface MediaRow {
   transport: 'smb' | 'filesystem';
-  smb_username?: string; smb_password?: string; smb_encrypt?: boolean; smb_clear?: boolean; smb_password_saved?: boolean;
+  smb_username?: string; smb_password?: string; smb_encrypt?: boolean;
   path: string; location: string; root: string; root_id?: string; library_id: string; library: string; library_icon: string;
   library_color: string; library_policy: Preset; library_stages: string; cost: SourceCost | ''; change_mode?: string;
 }
@@ -96,7 +101,6 @@ function initialRows(data: ConfigurationData): MediaRow[] {
     return known.map((row) => ({
       transport: row.transport === 'smb' || row.path.startsWith('smb://') ? 'smb' : 'filesystem',
       smb_username: row.smb_username, smb_password: '', smb_encrypt: row.smb_encrypt,
-      smb_password_saved: row.smb_password_saved,
       path: row.path, location: row.location, root: row.root, library: row.library || '', library_icon: row.library_icon || '',
       library_color: row.library_color || '', library_policy: row.library_policy || 'auto', library_stages: row.library_stages || '',
       root_id: row.root_id, library_id: row.library_id || randomId(),
@@ -112,38 +116,43 @@ const fieldErrorsOf = (cause: unknown): FieldErrors | null => {
 };
 
 /* 能编辑时挂载状态标在每个文件夹行上；只读时没有那张表，单列一块。 */
-export function MediaSettings({ data, receipt, panel }: ConfigurationGroupProps) {
+export function MediaSettings({ data, receipt, active = true }: ConfigurationGroupProps & { active?: boolean }) {
+  const available = !data.section_errors?.media_sources && !data.section_errors?.library_count;
   const cloud = !!data.media_sources?.some(row => isCloudSource(row.location));
   // 首屏骨架照这一屏的结构排：每个媒体库几个文件夹、有没有 CloudDrive 代理，自动发现开了哪几项、几条前缀。
   useEffect(() => {
-    if (data.editable) {
+    if (available && data.editable) {
       const counts = new Map<string, number>();
       for (const row of initialRows(data)) counts.set(row.library_id, (counts.get(row.library_id) ?? 0) + 1);
       rememberShape('media', { folders: [...counts.values()], cloud });
     }
     const discovery = data.push_discovery;
-    if (discovery) {
+    if (available && discovery) {
       rememberShape('discovery', { enabled: discovery.enabled, watchLocal: discovery.watch_local, cloud: discovery.cloud,
         webhook: discovery.enabled && discovery.cloud && Boolean(discovery.config_toml), prefixes: discovery.prefixes.length });
     }
-  }, [data, cloud]);
-  return (
-    <div {...groupRoot(panel)}>
-      {data.editable ? <MediaForm data={data} receipt={receipt} /> : <Note tone="neutral" title={t('settings:mediaLibraries.readOnly')}>{data.notice}</Note>}
-      {data.editable ? null : <MountStatus data={data} />}
-      {cloud ? <CloudProxySettings receipt={receipt} /> : null}
-      {data.push_discovery
-        ? <PushDiscoveryForm initial={data.push_discovery} receipt={receipt} />
-        : null}
-    </div>
-  );
+  }, [data, cloud, available]);
+  return <ConfigurationContents entries={[
+    available && { id: 'library-folders', label: t('settings:libraryFolders.title'),
+      content: data.editable ? <MediaForm data={data} receipt={receipt} active={active} /> : <Note tone="neutral" title={t('settings:mediaLibraries.readOnly')}>{data.notice}</Note> },
+    available && !data.editable && Boolean(data.media_sources) && { id: 'library-mounts', label: t('settings:mountStatus.title'),
+      content: <MountStatus data={data} /> },
+    available && cloud && { id: 'library-cloud-proxy', label: t('settings:cloudProxy.title'), content: <CloudProxySettings receipt={receipt} /> },
+    available && data.push_discovery && { id: 'library-discovery', label: t('settings:fileDiscovery.title'),
+      content: <PushDiscoveryForm initial={data.push_discovery} receipt={receipt} /> },
+    { id: 'library-code-patterns', label: t('settings:codePatterns.title'), content: <CodePatternSettings receipt={receipt} /> },
+    { id: 'library-video-previews', label: t('settings:videoPreviews.title'), content: <MediaProcessingSettings receipt={receipt} /> },
+    { id: 'library-transcoding', label: t('settings:transcoding.title'), content: <PlaybackTranscodeSettings receipt={receipt} /> },
+    { id: 'library-task-speed', label: t('settings:taskSpeed.title'), content: <TaskSpeedSettings receipt={receipt} /> },
+  ]} />;
 }
 
-function MediaForm({ data, receipt }: ConfigurationGroupProps) {
+function MediaForm({ data, receipt, active }: ConfigurationGroupProps & { active: boolean }) {
+  const { checked, checkFailed } = useCheckReceipt();
   const { rows, edit, add, remove, errors: rowErrors, setErrors: setRowErrors, picking, pick, inputRef } = useFolderRows({
     initial: () => initialRows(data), blank: () => blankRow(), pickFolder, describe: errorMessage,
   });
-  const [scanNow, setScanNow] = useState(false);
+  const [removedLogins, setRemovedLogins] = useState<Set<string>>(new Set());
   /* 「视频预览」卡的开关和这里共用一份查询缓存：那边一关，自定义步骤里的九宫格当场变灰。 */
   const processing = useQuery({ queryKey: MEDIA_PROCESSING_KEY, queryFn: ({ signal }) => fetchMediaProcessing(signal) }, queryClient);
   const previewsOff = processing.data?.metadata_only === true;
@@ -200,13 +209,22 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
     if (action.busy || confirming.current) return;
     setFailure('');
     confirming.current = true;
+    const scanNow = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'scan';
     void confirmRestartDuringProcessing(scanNow).then((proceed) => {
       confirming.current = false;
-      if (proceed) save();
+      if (proceed) save(scanNow);
     });
   };
 
-  const save = () => {
+  // 读数与登录信息都属于已保存的目录身份和路径。
+  const mountOf = (row: MediaRow) => data.media_sources?.find(source => source.root_id === row.root_id && source.path === row.path);
+  const savedSmbLogin = (row: MediaRow) => {
+    const source = row.transport === 'smb' ? mountOf(row) : undefined;
+    if (source?.root_id && removedLogins.has(source.root_id)) return undefined;
+    return source?.smb_username || source?.smb_password_saved ? source : undefined;
+  };
+
+  const save = (scanNow: boolean) => {
     void action.run('save', (signal) => apiSend<SaveResult>(CONFIGURATION_URL, {
       revision: revision.current,
       media_dirs: rows.map((row) => row.path),
@@ -225,6 +243,9 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
     });
   };
 
+  const cloud = rows.some((row) => isCloudSource(row.location));
+  const missing = useMissingMountDependencies(cloud ? (data.mount_dependencies ?? []).filter(row => !row.available) : [],
+    active && cloud && !saved, '/api/configuration/mount-dependencies');
   if (saved) {
     return (
       <Section guide="media" title={t('settings:libraryFolders.title')}>
@@ -237,10 +258,6 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
     );
   }
 
-  // 挂载状态是已保存的那份配置的读数，只标在路径没改过的行上。
-  const mountOf = (row: MediaRow) => data.media_sources?.find(source => source.root_id === row.root_id && source.path === row.path);
-  const cloud = rows.some((row) => isCloudSource(row.location));
-  const missing = cloud ? (data.mount_dependencies ?? []).filter((dependency) => !dependency.available) : [];
   return (
     <Section guide="media" title={t('settings:libraryFolders.title')} onSubmit={submit}>
       <Stack>
@@ -278,7 +295,9 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
                     onChange={(value) => editLibrary(first, { library_stages: AUTO_STAGES.filter(stage => value.includes(stage)).join(',') })} />
                   : null}
                 <div data-library-folders="" role="group" aria-label={t('settings:mediaLibraries.directoriesLabel', { name })}>
-                {members.map(({ row, index }) => (
+                {members.map(({ row, index }) => {
+                  const login = savedSmbLogin(row);
+                  return (
                   <FolderRow key={index} label={t('settings:mediaLibraries.directoryLabel', { index: index + 1 })} path={row.path}
                     onPath={(path) => edit(index, { path, transport: path.startsWith('smb://') ? 'smb' : row.transport })} error={rowErrors[index]} inputRef={inputRef(index)}
                     picking={picking === index} onPick={() => void pick(index)}
@@ -302,8 +321,8 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
                             if (key === 'add') edit(index, { root_id: undefined, root: '', change_mode: '' });
                             else edit(index, { change_mode: 'relocate' });
                           }}>
-                          <SelectItem id="relocate">{t('settings:mediaLibraries.relocate')}</SelectItem>
-                          <SelectItem id="add">{t('settings:mediaLibraries.addAnother')}</SelectItem>
+                          <SelectItem id="relocate" glyph="folder-sync">{t('settings:mediaLibraries.relocate')}</SelectItem>
+                          <SelectItem id="add" glyph="plus">{t('settings:mediaLibraries.addAnother')}</SelectItem>
                         </Select>
                       </FolderField> : null}
                       {libraries.length > 1 ? <FolderField label={t('settings:mediaLibraries.moveTo')} className="w-full @lg:w-48">
@@ -323,37 +342,55 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
                     {row.transport === 'smb' ? <div className="flex w-full flex-col gap-2">
                       <FolderFieldLine>
                         <FolderField label={t('settings:smbShare.account')} className="w-full @lg:flex-1">
-                          {/* 勾了「移除账号」保存时只清凭据，账号、密码与加密都不读：一起禁用。 */}
                           <Input aria-label={t('settings:smbShare.accountLabel', { index: index + 1 })} value={row.smb_username || ''}
-                            autoComplete="off" isDisabled={row.smb_clear} onChange={value => edit(index, { smb_username: value })} />
+                            autoComplete="off" onChange={value => edit(index, { smb_username: value })} />
                         </FolderField>
                         <FolderField label={t('settings:smbShare.password')} className="w-full @lg:flex-1">
                           <Input aria-label={t('settings:smbShare.passwordLabel', { index: index + 1 })} type="password" value={row.smb_password || ''}
-                            autoComplete="new-password" placeholder={row.smb_password_saved ? t('settings:smbShare.keepPassword') : ''}
-                            isDisabled={row.smb_clear} onChange={value => edit(index, { smb_password: value })} />
+                            autoComplete="new-password" placeholder={login?.smb_password_saved ? t('settings:smbShare.keepPassword') : ''}
+                            onChange={value => edit(index, { smb_password: value })} />
                         </FolderField>
                       </FolderFieldLine>
-                      <Checkbox isSelected={row.smb_encrypt || false} isDisabled={row.smb_clear} onChange={value => edit(index, { smb_encrypt: value })}>{t('settings:smbShare.requireEncryption')}</Checkbox>
-                      <Checkbox isSelected={row.smb_clear || false} onChange={value => edit(index, { smb_clear: value })}>{t('settings:smbShare.removeAccount')}</Checkbox>
-                      <Button className="self-start" variant="secondary" {...busyProps(action.busy === `smb-${index}`)}
-                        onClick={() => void action.run(`smb-${index}`, signal => apiSend<{ readable: boolean; directories: string[] }>(
-                          '/api/configuration/smb/test', row, 'POST', signal), result => setSmbResults(current => ({
-                            ...current, [index]: { message: t('settings:smbShare.readable'), directories: result.directories },
-                          })), cause => setSmbResults(current => ({ ...current,
-                            [index]: { message: errorMessage(cause), directories: [] },
-                          })))}>{t('settings:smbShare.testConnection')}</Button>
+                      {login?.root_id ? <Button className="self-start" variant="secondary" size="small" onClick={() => void confirmModal({
+                          title: t('settings:smbShare.removeAccount'), body: login.path,
+                          confirmLabel: t('settings:smbShare.removeAccount'), danger: true,
+                          onConfirm: async () => {
+                            await apiSend('/api/configuration/smb/remove-login', { root_id: login.root_id, path: login.path, revision: revision.current });
+                            setRemovedLogins(current => new Set(current).add(login.root_id!));
+                            if (row.smb_username === login.smb_username) edit(index, { smb_username: '' });
+                            void queryClient.invalidateQueries({ queryKey: CONFIGURATION_KEY });
+                            receipt(t('settings:smbShare.loginRemoved'));
+                          },
+                        })}>{t('settings:smbShare.removeAccount')}</Button> : null}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <Switch data-smb-encryption=""
+                          isSelected={row.smb_encrypt || false}
+                          onChange={value => edit(index, { smb_encrypt: value })}>{t('settings:smbShare.requireEncryption')}</Switch>
+                        <Button className="ml-auto" variant="secondary" {...busyProps(action.busy === `smb-${index}`)}
+                          onClick={() => void action.run(`smb-${index}`, signal => apiSend<{ readable: boolean; directories: string[] }>(
+                            '/api/configuration/smb/test', row, 'POST', signal), result => {
+                            const message = t('settings:smbShare.readable');
+                            setSmbResults(current => ({ ...current, [index]: { message, directories: result.directories } }));
+                            checked(message);
+                          }, cause => {
+                            const message = errorMessage(cause);
+                            setSmbResults(current => ({ ...current, [index]: { message, directories: [] } }));
+                            checkFailed(t('settings:connectionCheck.action', { service: 'SMB' }), message);
+                          })}>{t('settings:smbShare.testConnection')}</Button>
+                      </div>
                       {smbResults[index] ? <Help>{smbResults[index].message}</Help> : null}
                       {smbResults[index]?.directories.length ? <Select aria-label={t('settings:smbShare.subdirectoryLabel', { index: index + 1 })} placeholder={t('settings:smbShare.openSubdirectory')}
                         selectedKey={null} onSelectionChange={key => { if (key) {
                           edit(index, { path: row.path.replace(/\/$/, '') + '/' + encodeURIComponent(String(key)) });
                           setSmbResults(current => ({ ...current, [index]: { message: t('settings:smbShare.testSubdirectory'), directories: [] } }));
                         } }}>
-                        {smbResults[index].directories.map(name => <SelectItem key={name} id={name}>{name}</SelectItem>)}
+                        {smbResults[index].directories.map(name => <SelectItem key={name} id={name} glyph="folder-open">{name}</SelectItem>)}
                       </Select> : null}
                       <Help>{t('settings:smbShare.help')}</Help>
                     </div> : null}
                   </FolderRow>
-                ))}
+                  );
+                })}
                 {/* 每个媒体库自己的「添加文件夹」：新文件夹直接挂进这一库，共用它的名称、颜色与处理方式，来源与读取策略先沿用这一库第一个文件夹。 */}
                 <div className="flex">
                   <Button variant="secondary" aria-label={t('settings:mediaLibraries.addDirectoryLabel', { name })} onClick={() => {
@@ -375,11 +412,11 @@ function MediaForm({ data, receipt }: ConfigurationGroupProps) {
             {t('settings:mediaLibraries.dependencyMissingName', { name: dependency.name })}{t('shell:format.sentenceGap')}<ExternalLink href={dependency.download_url}>{t('settings:shared.download')} {dependency.name}</ExternalLink>
           </Help>
         ))}
-        <Checkbox isSelected={scanNow} onChange={setScanNow}>{t('settings:mediaLibraries.scanAfterSave')}</Checkbox>
         {failure ? <Note tone="error" title={t('settings:shared.notSaved')}>{failure}</Note> : null}
       </Stack>
       <Footer status={t('settings:libraryFolders.restartNotice')}>
         <Button type="submit" {...busyProps(action.busy === 'save')}>{t('settings:shared.saveSettings')}</Button>
+        <Button type="submit" value="scan" variant="secondary" disabled={Boolean(action.busy)}>{t('settings:mediaLibraries.saveAndScan')}</Button>
       </Footer>
     </Section>
   );
@@ -395,9 +432,17 @@ function MountBadge({ online }: { online: boolean | null | undefined }) {
 function MountStatus({ data }: { data: ConfigurationData }) {
   const sources = data.media_sources;
   const action = useAction();
+  const { checked, checkFailed } = useCheckReceipt();
   if (!sources) return null;
-  const refresh = () => void action.run('refresh', (signal) => fetchConfiguration(signal),
-    (result) => queryClient.setQueryData(CONFIGURATION_KEY, result));
+  const refresh = () => void action.run('refresh', (signal) => fetchConfiguration(signal), (result) => {
+    queryClient.setQueryData(CONFIGURATION_KEY, result);
+    if (!result.section_errors?.media_sources && result.media_sources) checked(t('settings:mountStatus.refreshed'));
+    else checkFailed(t('settings:mountStatus.refresh'), result.section_errors?.media_sources?.message || t('settings:shared.notFound'));
+  }, cause => {
+    const message = errorMessage(cause);
+    action.setError(message);
+    checkFailed(t('settings:mountStatus.refresh'), message);
+  });
   return (
     <Section guide="mounts" title={t('settings:mountStatus.title')}>
       <FactList>

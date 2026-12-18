@@ -5,7 +5,7 @@ import * as legacyUi from '@peach/legacy/ui';
 
 import type { StorageCategory, StorageState } from '../../src/react/bundle';
 import { StorageSettings } from '../../src/react/settings/storage-settings';
-import { buttonNamed, click, fetchMock, mount, sentBody, settle, submit, type } from './render';
+import { buttonNamed, click, fetchMock, mount, mountRoot, sentBody, settle, submit, type } from './render';
 
 const category = (key: string, label: string, bytes: number, reclaimable: number, cleanable: boolean,
                   note: string): StorageCategory =>
@@ -20,6 +20,8 @@ const measured: StorageState = {
       category('backups', '数据库备份', 2 ** 30, 2 ** 29, true, '每处保留最近一份，更早的无法再恢复'),
       category('playback', '播放缓存', 2 ** 30, 2 ** 30, true, '再次播放时重新转码'),
       category('previews', '预览图', 2 ** 30, 0, false, '重建要重新读取整部影片'),
+      category('follow_snapshots', '关注抓取快照', 2 ** 20, 0, false, '保留每个来源最近 3 份及条目仍引用的快照'),
+      { ...category('project_archives', '本机项目归档', 0, 0, false, '逐项确认'), files: 0 },
       category('logs', '日志', 2 ** 20, 0, true, '只清理已归档的日志'),
     ],
   },
@@ -45,7 +47,12 @@ const box = (host: HTMLElement, key: string) =>
 it('首次打开维护页自动统计，已有结果时复用统计', async () => {
   const fetcher = fetchMock(200, measured);
   vi.stubGlobal('fetch', fetcher);
-  await mount(<StorageSettings initial={{ ...measured, usage: null }} receipt={vi.fn()} />);
+  const initial = { ...measured, usage: null };
+  const receipt = vi.fn();
+  const { rerender } = await mountRoot(<StorageSettings initial={initial} receipt={receipt} active={false} />);
+  await settle();
+  expect(fetcher).not.toHaveBeenCalled();
+  await rerender(<StorageSettings initial={initial} receipt={receipt} active />);
   await settle();
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher.mock.calls[0]?.[0]).toBe('/api/configuration/storage/measure');
@@ -70,14 +77,19 @@ it('只读教程经过维护页不启动占用统计，正常访问仍可统计'
   expect(fetcher.mock.calls[0]?.[0]).toBe('/api/configuration/storage/measure');
 });
 
-it('不能清理的勾选框禁用并写明原因，勾几类一起清，全部清理只发可清理的那几类', async () => {
+it('只对可清理类别显示勾选框，关注快照链接到专项清理，全部清理只提交可清理类别', async () => {
   const seen = confirmWith(true);
   const fetcher = fetchMock(200, { ...measured, job: { state: 'cleaning', category: 'playback', message: '' } });
   vi.stubGlobal('fetch', fetcher);
   const host = await mount(<StorageSettings initial={measured} receipt={vi.fn()} />);
 
-  expect(box(host, 'database').disabled).toBe(true);
-  expect(host.querySelector('[data-category="previews"]')!.textContent).toContain('不能清理：重建要重新读取整部影片');
+  expect(box(host, 'database')).toBeNull();
+  expect(box(host, 'follow_snapshots')).toBeNull();
+  const snapshots = host.querySelector('[data-category="follow_snapshots"]')!;
+  expect(snapshots.querySelector('a')?.getAttribute('href')).toBe('/settings/maintenance/repairs#repair-item-follow-evidence');
+  expect(snapshots.textContent).toContain('最近 3 份');
+  expect(host.querySelector('[data-category="project_archives"]')).toBeNull();
+  expect(host.querySelector('[data-category="previews"]')!.textContent).toContain('不能清理：重新生成需读取整部影片');
   expect(box(host, 'logs').disabled).toBe(true);
   expect(host.querySelector('[data-category="logs"]')!.textContent).toContain('没有可以清理的文件');
   expect(host.querySelector('[data-category="playback"]')!.textContent).toContain('清理后再次播放时重新转码');
@@ -102,6 +114,27 @@ it('不能清理的勾选框禁用并写明原因，勾几类一起清，全部�
   expect(sentBody(all)).toEqual({ categories: ['backups', 'playback'] });
 });
 
+it('点图例的一项滚到同一类那一行并把焦点移过去，「其余」跳到其中第一类', async () => {
+  vi.stubGlobal('fetch', fetchMock(200, measured));
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const host = await mount(<StorageSettings initial={measured} receipt={vi.fn()} />);
+  const legend = [...host.querySelectorAll<HTMLButtonElement>('ul[aria-label="图例"] button')];
+  const row = (key: string) => host.querySelector<HTMLElement>(`[data-category="${key}"]`)!;
+  const scrolled = { playback: vi.fn(), logs: vi.fn() };
+  row('playback').scrollIntoView = scrolled.playback;
+  row('logs').scrollIntoView = scrolled.logs;
+
+  await click(legend.find((button) => button.getAttribute('aria-label')!.startsWith('播放缓存 ')));
+  expect(scrolled.playback).toHaveBeenCalledWith({ behavior: 'auto', block: 'start' });
+  expect(document.activeElement).toBe(row('playback'));
+
+  await click(legend.find((button) => button.getAttribute('aria-label')!.startsWith('其余 ')));
+  expect(scrolled.logs).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(row('logs'));
+});
+
 it('统计中按上次的文件数画进度，读数是已走过的文件与大小', async () => {
   vi.stubGlobal('fetch', fetchMock(200, measured));
   const measuring: StorageState = {
@@ -124,8 +157,12 @@ it('容器部署不给更改位置，列出在宿主机上迁移的几步', asyn
     },
   };
   const host = await mount(<StorageSettings initial={docker} receipt={vi.fn()} />);
-  expect(buttonNamed('更改位置', host)!.disabled).toBe(true);
-  const steps = host.querySelector('ol[aria-label="在宿主机上迁移"]')!;
+  expect(buttonNamed('更改位置', host)).toBeNull();
+  const toggle = buttonNamed('如何迁移 Docker 数据卷', host);
+  expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+  await click(toggle);
+  expect(toggle!.getAttribute('aria-expanded')).toBe('true');
+  const steps = host.querySelector('ol')!;
   expect([...steps.querySelectorAll('code')].map((node) => node.textContent))
     .toEqual(['docker compose down', 'docker compose up -d']);
 });
@@ -153,7 +190,7 @@ it('关闭容量保护隐藏限制并保存开关，重新开启保留原设置'
   const policy = { enabled: true, minimum_free_gib: 8, data_max_gib: 80, cache_max_gib: 20,
     auto_clean: true, external_cache_path: '/cache', external_cache_max_gib: 100 };
   const storage = { ...measured, budget: { policy, last_check: null, error: '' } };
-  const fetcher = fetchMock(200, storage);
+  const fetcher = fetchMock(200, { ...storage, budget: { ...storage.budget, policy: { ...policy, enabled: false } } });
   vi.stubGlobal('fetch', fetcher);
   const host = await mount(<StorageSettings initial={storage} receipt={vi.fn()} />);
   await click(host.querySelector('[aria-label="启用容量保护"]'));

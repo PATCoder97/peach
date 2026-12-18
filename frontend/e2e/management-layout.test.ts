@@ -44,7 +44,7 @@ describe('管理页面容器与骨架', () => {
         await settle(page);
         const menu = page.locator('[data-manage-menu]');
         await menu.locator('[data-manage="configuration"]').waitFor({ state: 'visible' });
-        const keys = () => menu.locator('button[data-manage]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-manage')));
+        const keys = () => menu.locator(':scope > a[data-manage]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-manage')));
         const original = await keys();
         const picked = menu.locator('[data-manage="activity"]');
         const neighbor = menu.locator('[data-manage="taste"]');
@@ -62,11 +62,17 @@ describe('管理页面容器与骨架', () => {
         assert.equal(await menu.locator('[data-pill-thumb]').evaluate(node => getComputedStyle(node).opacity), '0');
         if (reducedMotion === 'no-preference') {
           await page.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('[data-manage="taste"]')!).translate) > 0);
-          await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-manage="activity"]')!).scale === '0.9');
-          assert.equal(await picked.evaluate(node => {
+          const preview = menu.locator('[data-navigation-drag-preview]:popover-open');
+          assert.equal(await preview.evaluate(element => {
+            const node = element as HTMLElement;
             const rect = node.getBoundingClientRect();
-            return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('[data-dragging]') === node;
-          }), true, '拾起项移出菜单行后仍应完整可见');
+            node.inert = false;
+            node.style.pointerEvents = 'auto';
+            const visible = node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+            node.style.pointerEvents = '';
+            node.inert = true;
+            return visible;
+          }), true, '拖动预览越出菜单行仍显示在内容上方');
         } else {
           assert.equal(await neighbor.evaluate(node => getComputedStyle(node).translate), 'none');
           assert.equal(await picked.evaluate(node => getComputedStyle(node).position), 'static');
@@ -78,7 +84,7 @@ describe('管理页面容器与骨架', () => {
         await saved;
         assert.deepEqual(await keys(), expected);
         assert.deepEqual(server.posts.find(post => 'manageOrder' in post.body)?.body.manageOrder, expected);
-        assert.equal(await menu.locator('[data-dragging],[data-manage-drop-line]').count(), 0);
+        assert.equal(await menu.locator('[data-dragging],[data-manage-drop-line],[data-navigation-drag-preview]').count(), 0);
         assert.equal(await menu.evaluate(node => getComputedStyle(node).overflowY), 'hidden');
         assert.equal(await page.locator('[data-manage-bar] .ov-y:not([hidden])').count(), 0, '放下后菜单右侧应清除纵向滚动条');
         assert.equal(new URL(page.url()).pathname, '/data-cleanup');
@@ -91,25 +97,31 @@ describe('管理页面容器与骨架', () => {
     });
   }
   for (const viewport of VIEWPORTS) {
-    it(`扫描和链接操作位于分隔底栏（${viewport.name}）`, { timeout: 60_000 }, async () => {
+    it(`扫描操作位于分隔底栏，链接检查与标题同行（${viewport.name}）`, { timeout: 60_000 }, async () => {
       const opened = await visit(browser, '/data-cleanup', viewport);
       try {
         await settle(opened.page);
-        for (const name of ['扫描与采集', '链接管理']) {
-          if (name === '链接管理') await opened.page.goto(new URL('/data-cleanup/links', opened.page.url()).href);
-          const card = opened.page.locator('section').filter({ has: opened.page.getByRole('heading', { name, exact: true }) }).last();
-          const geometry = await card.evaluate(node => {
-            const children = Array.from(node.children);
-            const body = children[0]!.getBoundingClientRect();
-            const footer = children.at(-1)!;
-            const rect = footer.getBoundingClientRect();
-            return { bodyBottom: body.bottom, footerTop: rect.top, width: rect.width,
-              bodyWidth: body.width, border: getComputedStyle(footer).borderTopWidth };
-          });
-          assert.ok(Math.abs(geometry.bodyBottom - geometry.footerTop) <= 1);
-          assert.equal(geometry.width, geometry.bodyWidth);
-          assert.equal(geometry.border, '1px');
-        }
+        const card = opened.page.locator('section').filter({ has: opened.page.getByRole('heading', { name: '扫描与采集', exact: true }) }).last();
+        const geometry = await card.evaluate(node => {
+          const children = Array.from(node.children);
+          const body = children[0]!.getBoundingClientRect();
+          const footer = children.at(-1)!;
+          const rect = footer.getBoundingClientRect();
+          return { bodyBottom: body.bottom, footerTop: rect.top, width: rect.width,
+            bodyWidth: body.width, border: getComputedStyle(footer).borderTopWidth };
+        });
+        assert.ok(Math.abs(geometry.bodyBottom - geometry.footerTop) <= 1);
+        assert.equal(geometry.width, geometry.bodyWidth);
+        assert.equal(geometry.border, '1px');
+        await opened.page.goto(new URL('/data-cleanup/links', opened.page.url()).href);
+        const header = opened.page.locator('#link-manager header');
+        await header.getByRole('heading', { name: '链接管理', exact: true }).waitFor();
+        const positions = await header.evaluate(node => {
+          const title = node.querySelector('h2')!.getBoundingClientRect();
+          const check = node.querySelector('button')!.getBoundingClientRect();
+          return { gap: check.left - title.right, centers: (title.top + title.bottom - check.top - check.bottom) / 2 };
+        });
+        assert.ok(positions.gap >= 0 && Math.abs(positions.centers) <= 1, JSON.stringify(positions));
       } finally { await opened.close(); }
     });
     it(`统计读数和库存图在接管时对齐（${viewport.name}）`, { timeout: 60_000 }, async () => {

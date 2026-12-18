@@ -4,19 +4,23 @@
  * 分组方式和筛选项按**整条队列**算，卡片只画当前这一页：筛选里的计数说的是队列，不是
  * 这一屏。筛选条高度保持不变，勾选项目时不会把下滑后吸顶的内容往下推。 */
 import { useLayoutEffect, useRef, useState } from 'react';
-import { RiCheckDoubleLine } from '@remixicon/react';
+import { SelectItemsIcon } from '../components/action-icons';
 
 import { Button } from '@/components/base/buttons/button';
 import { Select, SelectItem } from '../components/select';
 import { exitPageSelection } from '../components/page-selection';
 import { SelectionDock, type DockAction } from '../components/selection-dock';
-import { FilterGlassRows } from '../components/filter-glass';
+import { FilterGlassRows, FilterSearch } from '../components/filter-glass';
 import { useViewGlide } from '../components/use-view-glide';
+import { radioGroupKeys, radioKey } from '../components/radio-keys';
 import type { ReviewGroup, ReviewGrouping, ReviewQueue, ReviewRow } from './review';
 import { commonReviewSources, REVIEW_QUEUES, REVIEW_QUEUE_LABELS } from './review';
 import { t } from '../../i18n';
 
 export interface BulkToolbarProps {
+  /** 下排的查找词与改词动作；不给 `onSearch` 就不出查找。 */
+  search?: string;
+  onSearch?(q: string): void;
   queueView?: ReviewQueue;
   queueCounts?: Record<ReviewQueue, number>;
   onQueueChange(queue: ReviewQueue): void;
@@ -50,8 +54,10 @@ export function BulkToolbar(props: BulkToolbarProps) {
   const {
     groupOptions, groupBy, onGroupBy, groups, filter, onFilter, pageKeys, allKeys = pageKeys, selected, onSelected,
     selectedRows, metadata, busy, feedback, onUnifySource, actions, queueView = 'pending',
-    queueCounts, onQueueChange, locked, fields, fieldFilter, onFieldFilter,
+    queueCounts, onQueueChange, locked, fields, fieldFilter, onFieldFilter, search = '', onSearch,
   } = props;
+  // 筛到一条不剩时下排照样留着：查找框在这一排，词要改得回去。
+  const showControls = pageKeys.length > 0 || (!!onSearch && !!search);
   const shown = pageKeys.filter((key) => selected.has(key));
   const allShown = shown.length > 0 && shown.length === pageKeys.length;
   const everything = allKeys.length > pageKeys.length && allKeys.every((key) => selected.has(key));
@@ -62,7 +68,7 @@ export function BulkToolbar(props: BulkToolbarProps) {
   const stateRow = useRef<HTMLDivElement>(null);
   const controlRow = useRef<HTMLDivElement>(null);
   const [joinedRows, setJoinedRows] = useState(false);
-  const stateGlide = useViewGlide(statePane, stateRow, '[data-entity-state][aria-pressed="true"]', queueView);
+  const stateGlide = useViewGlide(statePane, stateRow, '[data-entity-state][aria-checked="true"]', queueView);
   useLayoutEffect(() => {
     const states = stateRow.current, controls = controlRow.current;
     const statusLine = states?.parentElement;
@@ -86,22 +92,25 @@ export function BulkToolbar(props: BulkToolbarProps) {
     <>
       <FilterGlassRows label={t('manage:reviewToolbar.filters')} topLabel={t('manage:reviewToolbar.processingStatus')} attrs={{ 'data-review-filter': '' }}
         className="mb-0 flex-row flex-wrap" topClassName="max-w-full flex-none"
-        bottomClassName={pageKeys.length ? 'min-h-12 max-w-full flex-none flex-wrap' : 'hidden'}
+        bottomClassName={showControls ? 'min-h-12 max-w-full flex-none [&>*]:shrink-0' : 'hidden'}
         bottomRef={controlRow}
         panes={<span ref={statePane} data-view-glide="" aria-hidden="true" />}
-        top={<div ref={stateRow} role="group" aria-label={t('manage:reviewToolbar.reviewStatus')} data-entity-states=""
-          onPointerLeave={stateGlide.leave}>
+        top={<div ref={stateRow} role="radiogroup" aria-label={t('manage:reviewToolbar.reviewStatus')} data-entity-states=""
+          onPointerLeave={stateGlide.leave} onKeyDown={radioGroupKeys}>
           {REVIEW_QUEUES.map(key => <button key={key} type="button" data-entity-state={key} data-entity-press=""
-            disabled={busy} aria-pressed={queueView === key} onPointerEnter={stateGlide.hover}
+            disabled={busy} {...radioKey(queueView === key)} onPointerEnter={stateGlide.hover}
             onClick={() => { if (key !== queueView) onQueueChange(key) }}>
             <span data-copy-key={`review.queue.${key}`}>{REVIEW_QUEUE_LABELS[key]}</span>{' '}
             <span className="ms-1.5 tabular-nums text-caption-1-medium text-text-secondary">
-              {queueCounts ? queueCounts[key].toLocaleString() : '…'}
+              {queueCounts ? queueCounts[key].toLocaleString()
+                : <span className="skeleton-sheen inline-block h-3.5 w-4 rounded-md align-middle" aria-hidden />}
             </span>
           </button>)}
           <span data-entity-sep="" aria-hidden="true" className={joinedRows ? undefined : 'invisible'} />
         </div>}
-        bottom={pageKeys.length ? <>
+        bottom={showControls ? <>
+        {onSearch ? <FilterSearch compact label={t('manage:reviewPage.search')} value={search} onQuery={onSearch} /> : null}
+        {pageKeys.length ? <>
         {metadata && fields.length ? <Select aria-label={t('manage:reviewToolbar.filterField')} size="sm"
           prefix={<span data-copy-key="review.filter.field" className="pointer-events-auto">{t('manage:reviewToolbar.field')}</span>}
           selectedKey={fieldFilter || '*'} isDisabled={busy}
@@ -128,14 +137,15 @@ export function BulkToolbar(props: BulkToolbarProps) {
             ))}
           </Select>
         ) : null}
-        {locked ? null : <Button variant="secondary" size="small" leadingIcon={RiCheckDoubleLine}
-          aria-pressed={allShown} disabled={busy} onClick={toggleAll}>
+        {locked ? null : <Button variant="secondary" size="small" leadingIcon={SelectItemsIcon}
+          disabled={busy} onClick={toggleAll}>
           {allShown ? t('manage:reviewToolbar.clearSelection') : filter ? t('manage:reviewToolbar.selectGroup') : t('manage:reviewToolbar.selectPage')}
         </Button>}
         {locked || allKeys.length <= pageKeys.length || everything ? null : <Button variant="secondary" size="small"
           disabled={busy} onClick={() => onSelected(new Set([...selected, ...allKeys]))}>
           {t('manage:reviewToolbar.selectAll', { count: allKeys.length })}
         </Button>}
+        </> : null}
         </> : null} />
 
         <SelectionDock label={t('manage:reviewToolbar.selectedDock')} visible={!locked && selected.size > 0} count={t('manage:reviewToolbar.selectedCount', { count: selected.size })}

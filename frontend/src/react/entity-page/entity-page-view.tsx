@@ -10,17 +10,18 @@ import { appSettingsStore } from '@peach/appearance';
 import { createPortal } from 'react-dom';
 import { api } from '@peach/legacy/core';
 import { tagLabel } from '@peach/legacy/tags';
-import { confirmModal } from '@peach/legacy/ui';
 
 import { Button, ButtonLink } from '@/components/base/buttons/button';
 import { EntityFolderWorkspace } from '../catalog-folders/catalog-folders-page';
 
 import { errorMessage } from '../../api';
 import type { MediaCardLayout } from '../catalog-grid/types';
+import { entityWorksListKey } from '../catalog-grid/catalog-grid';
 import { EmptyState } from '../components/empty-state';
 import { runBulkAction } from '../components/bulk-action';
 import { deleteProfilesAction } from '../index/roster-actions';
 import { RetryNote } from '../components/grid-reveal';
+import { Note } from '../components/note';
 import { spriteGlyph } from '../components/sprite-glyph';
 import type { EntityBodyActions, EntityPhotos, EntityRoster } from '../entity-body/entity-body';
 import { EntityBodyPage } from '../entity-body/entity-body-page';
@@ -36,7 +37,7 @@ import { queryClient } from '../query';
 import { pageNavigationReady, rememberPageState } from '../../history/page-navigation';
 import {
   EMPTY_MEDIA, codeSetsOf, entityKey, entityOptions, entityPhotosKey, fetchItems, itemsOptions,
-  mergeSides, photosOptions, tagList, tagPressed, type EntityAliasWriteResult, type EntityMergeResult,
+  photosOptions, tagList, tagPressed, type EntityMergeResult,
   type EntityPageData, type EntityPageProps, type PhotoPage,
 } from './entity-page';
 import { MergeDialog } from './merge-dialog';
@@ -185,6 +186,7 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
   /* ── 照片墙 ── */
   const [seeds, setSeeds] = useState<Record<number, string>>({});
   const wallSet = mediaNow.set;
+  const [shuffleFailure, setShuffleFailure] = useState<{ set: number; message: string } | null>(null);
   const wallSeed = seeds[wallSet] || '';
   const wall = useInfiniteQuery({ ...photosOptions(kind, name, wallSet, wallSeed), enabled: view === 'photos' });
   const wallPage = wall.data?.pages[0];
@@ -239,22 +241,6 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
     await queryClient.invalidateQueries({ queryKey: entityKey(kind, name) });
     await queryClient.invalidateQueries({ queryKey: ['entity-items', kind, name] });
   }, [kind, name]);
-  const alias = useMutation({
-    mutationFn: (payload: { alias: string; remove?: boolean }) => api('/api/entity-alias',
-      { method: 'POST', body: JSON.stringify({ kind, name: entity.canonical_name, ...payload }) }) as Promise<EntityAliasWriteResult>,
-    onSuccess: () => refreshEntity(),
-  });
-  const merge = useMutation({
-    mutationFn: ({ target_id, source_id }: { target_id: number; source_id: number }) => api('/api/entity-merge',
-      { method: 'POST', body: JSON.stringify({ kind, target_id, source_id }) }) as Promise<EntityMergeResult>,
-    onSuccess: () => refreshEntity(),
-  });
-  const rename = useMutation({
-    mutationFn: ({ from, to }: { from: string; to: string }) => api('/api/entity-name',
-      { method: 'POST', body: JSON.stringify({ kind, name: from, canonical: to }) }) as Promise<{
-        changed?: boolean; canonical_name?: string; previous_name?: string }>,
-    onSuccess: () => refreshEntity(),
-  });
   const follow = useMutation({
     mutationFn: (on: boolean) => api('/api/feeds/source',
       { method: 'POST', body: JSON.stringify({ action: 'follow', entity_id: entityId, enabled: on }) }),
@@ -275,52 +261,17 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
     void refreshEntity();
     actions.openEntity(kind, done.target.canonical_name, true);
   }, [actions, helpers, kind, refreshEntity]);
+  /* 按下去那一下视图键就换过去，玻璃跟着滑，不等换视图的活干完。资料卡上的名册计数也走这里。 */
+  const setView = useCallback((next: EntityView) => {
+    if (next === view && !mediaNow.set) return;
+    setRosterView(next === 'people' ? 'people' : 'videos');
+    actions.route(filters, next === 'photos' || next === 'online' ? { media: next, set: 0 } : EMPTY_MEDIA);
+  }, [actions, filters, mediaNow.set, view]);
+  const hasRoster = roster.length > 0;
   const heroActions = useMemo<EntityHeroActions>(() => ({
     openEntity: actions.openEntity,
+    ...(hasRoster ? { openRoster: () => setView('people') } : {}),
     ...(kind === 'performer' ? { contributeName: () => setContributingName(true) } : {}),
-    /* 换统称要重写整条实体的扁平投影，先把代价说清再问。确认键、标题和成功回执共用「更改统称」这一个
-       动词；写入失败时弹层留在原地，原因写在正文下方等重试。地址换成新名字，由壳重进这一页。 */
-    chooseName: (chosen) => {
-      const current = entity.canonical_name;
-      if (chosen === current) return;
-      void confirmModal({
-        title: t('catalog:entityPage.changePrimaryName'),
-        body: t('catalog:entityPage.changePrimaryNameBody', { chosen, current }),
-        confirmLabel: t('catalog:entityPage.changePrimaryName'),
-        onConfirm: () => rename.mutateAsync({ from: current, to: chosen }),
-      }).then(({ confirmed, result }) => {
-        const done = result as { changed?: boolean; canonical_name?: string; previous_name?: string } | undefined;
-        if (!confirmed || !done?.changed) return;
-        helpers.receipt(t('catalog:entityPage.primaryNameChanged', { name: done.canonical_name }), { undo: async () => {
-          await rename.mutateAsync({ from: done.canonical_name || '', to: done.previous_name || '' });
-          actions.openEntity(kind, done.previous_name || '');
-        } });
-        actions.openEntity(kind, done.canonical_name || '');
-      });
-    },
-    addAlias: () => {
-      void (async () => {
-        const outcome = await helpers.aliasForm(
-          entity.user_aliases || [], (payload) => alias.mutateAsync(payload));
-        const conflict = outcome?.conflict;
-        if (!conflict) return;
-        /* 撞上另一份同类档案：撞的是对方的名字时别名没写，撞的是对方的别名时已经写了（`shared`），
-           两种都问要不要合并。保留哪一份按 `mergeSides`。 */
-        const { keep, absorb } = mergeSides(conflict);
-        void confirmModal({
-          title: t('shell:entityMerge.title'),
-          body: t(conflict.shared ? 'shell:entityMerge.bodyShared' : 'shell:entityMerge.bodyTaken', {
-            alias: conflict.alias, other: conflict.other.canonical_name, keep: keep.canonical_name, keepWorks: keep.works,
-            absorb: absorb.canonical_name, absorbWorks: absorb.works,
-          }),
-          confirmLabel: t('shell:entityMerge.confirm'),
-          danger: true,
-          onConfirm: () => merge.mutateAsync({ target_id: keep.id, source_id: absorb.id }),
-        }).then(({ confirmed, result }) => {
-          if (confirmed && result) merged(result as EntityMergeResult);
-        });
-      })();
-    },
     ...(MERGE_KINDS.has(kind) && entityId ? { mergeDuplicate: () => setMerging(true) } : {}),
     ...(MERGE_KINDS.has(kind) && entityId ? { deleteProfile: () => {
       const action = deleteProfilesAction(async result => {
@@ -378,7 +329,7 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
       helpers.receipt(t('catalog:entityPage.followedCreatorLinked', { author, name: entity.canonical_name }));
       await refreshEntity();
     },
-  }), [actions, alias, bindFollow, entity, entityId, filters, follow, followKey, helpers, kind, merge, merged, name, refreshEntity, rename]);
+  }), [actions, bindFollow, entity, entityId, filters, follow, followKey, hasRoster, helpers, kind, name, refreshEntity, setView]);
   const heroHelpers = useMemo<EntityHeroHelpers>(() => ({
     portraitImg: () => helpers.portraitImg(kind, entity),
     wireScroller: helpers.wireDrag,
@@ -388,14 +339,10 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
 
   /* ── 浮层 ── */
   const filterActions = useMemo<EntityFilterActions>(() => ({
-    /* 按下去那一下视图键就换过去，玻璃跟着滑，不等换视图的活干完。 */
-    setView: (next) => {
-      if (next === view && !mediaNow.set) return;
-      setRosterView(next === 'people' ? 'people' : 'videos');
-      actions.route(filters, next === 'photos' || next === 'online' ? { media: next, set: 0 } : EMPTY_MEDIA);
-    },
+    setView,
     setState: (value) => actions.route({ ...filters, state: value }, EMPTY_MEDIA),
     toggleTag: actions.toggleTag,
+    setQuery: (q) => actions.route({ ...filters, q }, EMPTY_MEDIA),
     clearFilter: actions.clearFilter,
     clearAll: actions.clearAll,
     setSort: actions.setSort,
@@ -409,16 +356,22 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
         await queryClient.fetchQuery(next).catch(() => null);
         return;
       }
+      setShuffleFailure(null);
       const seed = newSeed();
-      const next = await queryClient.fetchInfiniteQuery(photosOptions(kind, name, wallSet, seed)).catch(() => null);
-      if (!alive.current || !next?.pages[0] || next.pages[0].error) return;
-      setSeeds((current) => ({ ...current, [wallSet]: seed }));
+      try {
+        const next = await queryClient.fetchInfiniteQuery(photosOptions(kind, name, wallSet, seed));
+        const page = next.pages[0];
+        if (!page || page.error) throw new Error(page?.error || t('catalog:entityPage.shufflePhotosFailed'));
+        if (alive.current) setSeeds((current) => ({ ...current, [wallSet]: seed }));
+      } catch (error) {
+        if (alive.current) setShuffleFailure({ set: wallSet, message: errorMessage(error) });
+      }
     },
     setJavLayout: actions.setJavLayout,
     setPhotoLayout: actions.setPhotoLayout,
     photoBack: () => actions.route(filters, { media: 'photos', set: 0 }),
     ...online.actions,
-  }), [actions, filters, kind, mediaNow.set, name, online.actions, props.jav, props.revision, view, wallSet]);
+  }), [actions, filters, kind, name, online.actions, props.jav, props.revision, setView, view, wallSet]);
   const filterHelpers = useMemo<EntityFilterHelpers>(() => ({
     wireDrag: helpers.wireDrag,
     wireScroller: helpers.wireScroller,
@@ -452,11 +405,11 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
   } : null;
   /* 名下一部作品都没有（或筛完一部不剩）时正文是空态，下排那排排序键与换一批没有东西可排，不出。 */
   const combo = helpers.comboItems(filters);
-  const filtered = combo.length > 0 || !!filters.state;
+  const filtered = combo.length > 0 || !!filters.state || !!filters.q;
   const worksEmpty = view === 'videos' && !!items.data && !(items.data.items || []).length;
   const showAll = () => actions.route(
     // 键名与壳的 `clearAll` 同一组，外加观看状态。
-    { ...filters, state: '', tag: '', creator: '', studio: '', owner: '' }, EMPTY_MEDIA);
+    { ...filters, state: '', tag: '', creator: '', studio: '', owner: '', q: '' }, EMPTY_MEDIA);
   let readout = '';
   let busy = false;
   if (view === 'people') readout = `${kind === 'studio' ? t('catalog:shared.labels') : t('catalog:shared.performers')} · ${roster.length.toLocaleString()}`;
@@ -501,12 +454,18 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
         saved={() => helpers.receipt(t('catalog:seedName.saved'))} /> : null}
       {createPortal(
         <EntityFilterPage kind={kind} name={name} view={view} views={views} state={filters.state || ''}
-          states={props.states} tags={tags} combo={combo} readout={readout} busy={busy}
+          states={props.states} query={filters.q || ''} tags={tags} combo={combo} readout={readout} busy={busy}
           video={worksEmpty ? null : video} photo={photo} online={view === 'online' ? online.head : null} actions={filterActions}
           helpers={filterHelpers} />,
         hosts.filter)}
       {createPortal(
-        <EntityFolderWorkspace enabled={view === 'videos'}>{view === 'online'
+        <EntityFolderWorkspace enabled={view === 'videos'}>
+          {view === 'photos' && shuffleFailure?.set === wallSet
+            ? <Note tone="error" title={<span data-copy-key="catalog.entityPage.shufflePhotosFailure">{t('catalog:entityPage.shufflePhotosFailure')}</span>}
+              action={<Button size="small" variant="secondary" onClick={() => { void filterActions.reshuffle() }}>{t('catalog:shared.retryNow')}</Button>}>
+              {shuffleFailure.message}
+            </Note> : null}
+          {view === 'online'
           ? <EntityOnline view={online.view} media={online.media} result={online.result}
             data={online.data} visible={online.visible} context={online.context} photoSize={props.photoSize}
             photoLayout={props.photoLayout} imagesOnly={props.followImagesOnly} helpers={props.follow.helpers}
@@ -525,7 +484,7 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
           : (
             <EntityBodyPage kind={kind} name={name} view={view} roster={rosterProps} items={items.data ?? null}
               revision={itemsRevision} fetchPage={fetchPage}
-              listScope={JSON.stringify([kind, name, filters, props.jav, filters.sort === 'seed' ? props.seed : ''])}
+              listScope={entityWorksListKey(kind, name, filters, props.jav, props.seed)}
               filters={filters} facetScope={{ scope_kind: kind, scope_name: name, jav: props.jav ? '1' : '' }}
               restoreNavigation={props.restoreNavigation}
               photos={photos} photoSize={props.photoSize}
@@ -549,8 +508,6 @@ function WorksEmpty({ filtered, onShowAll, onOnline }: { filtered: boolean; onSh
   ) : (
     <EmptyState icon={spriteGlyph('film')} title={t('catalog:entityPage.noVideos')}
       actions={onOnline ? <Button size="small" onClick={onOnline}>{t('catalog:entityPage.viewOnline')}</Button>
-        : <ButtonLink size="small" href="/">{t('catalog:entityPage.browseCollection')}</ButtonLink>}>
-      {t('catalog:entityPage.noVideosHint')}
-    </EmptyState>
+        : <ButtonLink size="small" href="/">{t('catalog:entityPage.browseCollection')}</ButtonLink>} />
   );
 }

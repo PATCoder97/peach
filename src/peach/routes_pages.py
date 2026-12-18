@@ -18,6 +18,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -39,7 +40,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import distribution, interface_text, listening, onboarding, settings_file
+from . import ai_openai_oauth, distribution, interface_text, listening, onboarding, settings_file
 from .config import PROJECT_ROOT
 from .diagnostic_browser import BUNDLE_CHUNK_NAME
 from .entities import resolve_entity, resolve_entity_id
@@ -47,7 +48,7 @@ from .media_libraries import LIBRARY_ICONS
 from .routes_auth import (FIRST_ACCESS_DENIED_CODE, origin_allowed, query_auth_redirect, require_asset_auth,
                           require_page_auth, set_auth_cookie)
 from .user_messages import UserValueError, error_detail, message_fields
-from .web_local_access import local_client
+from .web_local_access import host_ai_client, local_client, loopback_client, private_ai_client
 from .web_entry import field_errors, page_shell, runtime_fact_entries
 from .web_state import FAVICON
 
@@ -57,10 +58,6 @@ router = APIRouter()
 #: 馆藏，任何一次公网暴露都不该在搜索引擎里留下痕迹：不收录、不跟随、不留快照。
 ROBOTS_TAG = "noindex, nofollow, noarchive"
 ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
-
-#: 首启页共用的文件夹与媒体库图标。
-_SETUP_SYMBOLS = re.compile(r'<symbol id="i-(?:' + '|'.join(sorted({"folder-search", *LIBRARY_ICONS}))
-                           + r')"[^>]*>.*?</symbol>')
 
 #: 键 -> 页面上的题目与一句说明的 code（`pages.setup.question.<名字>.label`／`.help`）。顺序、默认值与校验仍然
 #: 来自 `onboarding.questions()`，这里只决定同一道题在浏览器里怎么称呼：命令行那份题面要把可选值写进去，页面用控件表达。
@@ -81,9 +78,8 @@ def setup_shell(language: str = interface_text.SOURCE_LANGUAGE) -> str:
 
     字形从 `web/index.html` 的雪碧图里按名字摘。标题与 `<html lang>` 按请求的语言。
     """
-    index = (PROJECT_ROOT / "web/index.html").read_text(encoding="utf-8")
     return page_shell(interface_text.text("server:pages.setup.title", None, language), "setup",
-                      symbols="".join(_SETUP_SYMBOLS.findall(index)), language=language)
+                      icons=("folder-search", *LIBRARY_ICONS), language=language)
 
 
 def error_page(status: int, message: str, *, language: str = interface_text.SOURCE_LANGUAGE) -> str:
@@ -109,13 +105,13 @@ _CLOUD_HELP_URL = "https://www.clouddrive2.com/help.html"
 _CLOUD_HELP_LABEL = "pages.setup.cloudHelpLink"
 
 
-def missing_mount_dependencies(*, windows: bool) -> list[dict[str, object]]:
+def missing_mount_dependencies(*, system: str | None = None) -> list[dict[str, object]]:
     """云盘挂载缺的软件：每项一句「未检测到」和它的下载入口，由 `/api/setup/questions` 交给首启页。
 
     `message`、`download_label` 是 zh-CN 原句，旁边的 `<键>_code`、`<键>_params` 给页面按当前语言渲染。"""
     from .media_configuration import mount_dependencies
     rows = []
-    for row in mount_dependencies(system='win32' if windows else 'darwin'):
+    for row in mount_dependencies(system=system):
         if row['available']:
             continue
         message = _setup_text("pages.setup.mountMissing", {"name": row["name"]})
@@ -135,7 +131,7 @@ def _media_dir_values(values: Mapping[str, object], default: str) -> list[str]:
     return [str(raw) if raw else default]
 
 
-def _question_view(question) -> dict[str, object]:
+def _question_view(question, *, windows: bool) -> dict[str, object]:
     """一道题在页面上的题面、说明的 code、控件种类和输入框前后缀，由 `/api/setup/questions` 交给首启页。"""
     name, has_help = _SETUP_COPY[question.key]
     view: dict[str, object] = {"label": f"pages.setup.question.{name}.label",
@@ -152,7 +148,8 @@ def _question_view(question) -> dict[str, object]:
     elif question.key == "mdns_name":
         view.update(prefix="http://" if distribution.standalone() else "https://", suffix=".local")
         if distribution.standalone():
-            view["help"] = "pages.setup.question.mdnsName.standaloneHelp"
+            suffix = "standaloneWindowsHelp" if windows else "standaloneHelp"
+            view["help"] = f"pages.setup.question.mdnsName.{suffix}"
     return view
 
 
@@ -330,7 +327,7 @@ def index(request: Request, args: dict[str, str] = Depends(require_page_auth)):
     if not settings.configured:
         # 未配置不是错误状态：服务照常起，首页（和任何前端路由的深链）变成首次运行页。
         html = setup_shell(interface_text.request_language(request.headers.get("accept-language")))
-        if "edit" in request.query_params and _copy_editor_available():
+        if "edit" in request.query_params and _copy_editor_available() and loopback_client(request):
             html = _with_copy_editor(html)
         response = HTMLResponse(html)
         response.headers["Cache-Control"] = "no-store"
@@ -338,7 +335,7 @@ def index(request: Request, args: dict[str, str] = Depends(require_page_auth)):
     if not settings.page_path.is_file():
         return PlainTextResponse("Peach page missing", status_code=500)
     shape = getattr(request.state, "entity_shape", None)
-    editor = "edit" in request.query_params and _copy_editor_available()
+    editor = "edit" in request.query_params and _copy_editor_available() and loopback_client(request)
     from .client_updates import runtime_identity
     html = settings.page_path.read_text(encoding="utf-8")
     from .web_tutorial import q_tutorial_progress
@@ -374,34 +371,36 @@ def _with_copy_editor(html: str) -> str:
     return html.replace("</body>", '<script src="/dev/copy-editor-core.js" defer></script><script src="/dev/copy-editor.js" defer></script></body>')
 
 
-def _require_copy_editor():
+def _require_copy_editor(request: Request):
     if not _copy_editor_available():
         raise HTTPException(404, "missing")
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
 
 
 @router.get("/dev/copy-editor.js")
 def copy_editor_script(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+    _require_copy_editor(request)
     return asset_response(request, PROJECT_ROOT / "scripts/dev/copy-editor.js", "text/javascript")
 
 
 @router.get("/dev/copy-editor-core.js")
 def copy_editor_core(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+    _require_copy_editor(request)
     return asset_response(request, PROJECT_ROOT / "frontend/src/copy-editor-core.js", "text/javascript")
 
 
 @router.get("/dev/copy-edits")
-def copy_editor_edits(args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+def copy_editor_edits(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
+    _require_copy_editor(request)
     path = PROJECT_ROOT / "build/copy-editor/edits.json"
     return JSONResponse(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {},
                         headers={"Cache-Control": "no-store"})
 
 
 @router.get("/dev/copy-candidates")
-def copy_editor_candidates(text: str = "", args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+def copy_editor_candidates(request: Request, text: str = "", args: dict[str, str] = Depends(require_asset_auth)):
+    _require_copy_editor(request)
     from . import dev_copy
     try:
         return JSONResponse(dev_copy.candidates(PROJECT_ROOT, text), headers={"Cache-Control": "no-store"})
@@ -411,7 +410,7 @@ def copy_editor_candidates(text: str = "", args: dict[str, str] = Depends(requir
 
 @router.post("/dev/copy-save")
 async def copy_editor_save(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+    _require_copy_editor(request)
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         raise HTTPException(403, "same origin required")
     if len(await request.body()) > 32768:
@@ -424,15 +423,15 @@ async def copy_editor_save(request: Request, args: dict[str, str] = Depends(requ
 
 
 @router.get('/dev/copy-apply')
-def copy_editor_apply_status(args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+def copy_editor_apply_status(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
+    _require_copy_editor(request)
     from . import dev_copy_runtime
     return JSONResponse(dev_copy_runtime.status(PROJECT_ROOT), headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/dev/copy-apply')
 async def copy_editor_apply_retry(request: Request, args: dict[str, str] = Depends(require_asset_auth)):
-    _require_copy_editor()
+    _require_copy_editor(request)
     if request.headers.get('origin') != str(request.base_url).rstrip('/'):
         raise HTTPException(403, 'same origin required')
     if len(await request.body()) > 32768:
@@ -475,6 +474,13 @@ def _setup_guard(request: Request, *, submit: bool) -> None:
         raise HTTPException(status_code=403, detail=message_fields("api.pages.submitFromSetup"))
 
 
+@router.get("/api/setup/mount-dependencies")
+def setup_mount_dependencies(request: Request):
+    from .media_configuration import mount_dependencies
+    _setup_guard(request, submit=False)
+    return mount_dependencies()
+
+
 @router.get("/api/setup/questions")
 def setup_questions(request: Request):
     """首启表单要画的一切：题目与顺序、默认值、题面与说明、可选项、平台差异与开关初始态。
@@ -484,7 +490,7 @@ def setup_questions(request: Request):
     只是不看 Origin：配置完成后这里 404，运行事实不再对外。
     """
     _setup_guard(request, submit=False)
-    from . import access, peach_proxy, remote_reporting
+    from . import access, library_sharing, peach_proxy, remote_reporting
     windows = os.name == "nt"
     docker = distribution.docker()
     asked = _asked(onboarding.questions(settings_file.active(), windows=windows), docker=docker)
@@ -492,7 +498,7 @@ def setup_questions(request: Request):
     from .media_configuration import SOURCE_OPTIONS
     items = []
     for question in asked:
-        view = _question_view(question)
+        view = _question_view(question, windows=windows)
         note = _POSIX_MEDIA_NOTE if question.key == "media_dir" and not windows else ""
         label = _setup_text(str(view["label"]))
         help_lines = [_setup_text(code) for code in (view["help"], note) if code]
@@ -524,7 +530,7 @@ def setup_questions(request: Request):
         "cloud": {"help": interface_text.text(f"server:{_CLOUD_HELP}"), "help_code": _CLOUD_HELP,
                   "link": {"url": _CLOUD_HELP_URL, "label": interface_text.text(f"server:{_CLOUD_HELP_LABEL}"),
                            "label_code": _CLOUD_HELP_LABEL},
-                  "dependencies": missing_mount_dependencies(windows=windows)},
+                  "dependencies": missing_mount_dependencies()},
         "access_enabled": _access_on_by_default(asked),
         "scan_now": True,
         "history_guide": False,
@@ -535,6 +541,8 @@ def setup_questions(request: Request):
         # 容器启动时已按 `PEACH_ACCESS_PASSWORD` 写下访问密码，页面不再出这一题。
         "access_preset": access.load(settings_file.active().directory("secrets") / "access.json")["mode"] == "password",
         "remote_reporting": remote_reporting.snapshot(),
+        "library_sharing": {"consent_schema": library_sharing.CONSENT_SCHEMA,
+                            "available": bool(library_sharing.target()), **library_sharing.sharing_scope()},
     })
 
 
@@ -570,7 +578,7 @@ def _submitted_media_rows(rows: object) -> dict[str, list]:
 async def setup_submit_json(request: Request):
     """首启提交：校验一份答卷，全对就落盘；错误按题目 key 回给页面写回原位。
 
-    正文形态见 `docs/OPERATIONS.md`「首次设置的内部流程」。正文先换成扁平 dict：媒体
+    正文形态见 `docs/zh-CN/dev/RUNTIME_INTERNALS.md`「首次设置」。正文先换成扁平 dict：媒体
     文件夹三列是列表，其余是字串。错误按题目的 key 收集，访问密码的错误在 `access_password`；
     先报全部字段错误，字段都对了才看设置文件在不在（409，并发提交或重发，不能覆盖别人刚
     写好的那份）。
@@ -611,6 +619,7 @@ async def setup_submit_json(request: Request):
     except ValueError as exc:
         errors["access_password"] = exc
     languages = _setup_languages(body, errors)
+    sharing = _setup_library_sharing_choice(body, errors)
     standalone = distribution.standalone()
     from . import peach_proxy
     proxy_values = None
@@ -642,6 +651,7 @@ async def setup_submit_json(request: Request):
             errors = {"data_root": exc}
     if errors:
         raise HTTPException(status_code=400, detail={**message_fields("api.pages.needsChanges"), **field_errors(errors)})
+    sharing_save_failed = _setup_library_sharing_save_failed(applied.config, sharing)
     remote_reporting.save(reporting, applied.config)
     # 已有账本里的界面语言是那套馆藏自己的选择，首启页不改它。
     if languages and not applied.tree.ledger_existed:
@@ -651,7 +661,36 @@ async def setup_submit_json(request: Request):
     if scan_now:
         onboarding.request_first_scan(applied.config, "configured" if answers.media_sources is not None else "local")
     return _setup_done(applied.config, scan_now=scan_now, history_guide=history_guide,
-                       skip_media=submitted["skip_media"])
+                       skip_media=submitted["skip_media"], sharing_save_failed=sharing_save_failed)
+
+
+def _setup_library_sharing_choice(body: dict, errors: dict) -> bool:
+    if "library_sharing" not in body:
+        return False
+    from . import library_sharing
+
+    sharing = body["library_sharing"]
+    if (isinstance(sharing, dict) and sharing.get("consent") is True
+            and type(sharing.get("consent_schema")) is int
+            and sharing["consent_schema"] == library_sharing.CONSENT_SCHEMA):
+        return True
+    errors["library_sharing"] = UserValueError("api.pages.librarySharingReview")
+    return False
+
+
+def _setup_library_sharing_save_failed(config, accepted: bool) -> bool:
+    if not accepted:
+        return False
+    from . import library_sharing
+
+    if library_sharing.consent(config):
+        return False
+    try:
+        library_sharing.save_choice(config, True)
+    except OSError:
+        logging.getLogger(__name__).exception("Could not save library sharing consent during setup")
+        return not library_sharing.consent(config)
+    return False
 
 
 def _setup_languages(body: dict, errors: dict) -> dict[str, str]:
@@ -668,12 +707,13 @@ def _setup_languages(body: dict, errors: dict) -> dict[str, str]:
 
 
 def _setup_done(config, *, scan_now: bool = False, history_guide: bool = False, restored: bool = False,
-                skip_media: bool = False):
+                skip_media: bool = False, sharing_save_failed: bool = False):
     destination = _normal_url(config) if restored else _setup_destination(config, history_guide=history_guide)
     return JSONResponse({
         "url": destination,
         "scan_requested": scan_now,
         "skip_media": skip_media,
+        **({"sharing_save_failed": True} if sharing_save_failed else {}),
         "history_guide": history_guide,
         "restored": restored,
         "standalone": distribution.standalone(),
@@ -859,8 +899,9 @@ def agentation_bundle(request: Request, args: dict[str, str] = Depends(require_a
 @router.api_route("/site-icon/{name}", methods=["GET", "HEAD"])
 def bundled_site_icon(request: Request, name: str,
                       args: dict[str, str] = Depends(require_asset_auth)):
-    """随应用提供的来源标识，文件名只认已登记的五个来源。"""
-    if name not in {"javten.png", "fc2ppvdb.png", "avwikidb.png", "minnano-av.png", "github.png"}:
+    """随应用提供的来源标识，只接受登记的文件名。"""
+    if name not in {"javten.png", "fc2ppvdb.png", "avwikidb.png", "minnano-av.png",
+                    "github.png", "javdb.png", "missav.png"}:
         return PlainTextResponse("missing", status_code=404)
     path = PROJECT_ROOT / "resources" / "site-marks" / name
     if not path.is_file():
@@ -997,11 +1038,28 @@ def management_route_redirect(request: Request, args: dict[str, str] = Depends(r
     return _page_redirect(request, paths[request.url.path])
 
 
+@router.api_route(ai_openai_oauth.RESULT_PATH, methods=["GET", "HEAD"])
+def ai_authorization_result(request: Request, _args=Depends(require_page_auth)):
+    if not private_ai_client(request) or not host_ai_client(request):
+        raise HTTPException(404, "not found")
+    status = ai_openai_oauth.status(request.app.state)
+    error_code = status.get("error", "")
+    outcome = "permission_required" if error_code == "permission_required" else status["status"]
+    editor = "edit" in request.query_params and _copy_editor_available() and loopback_client(request)
+    language = interface_text.request_language(request.headers.get("accept-language"))
+    html = page_shell("Peach", "ai-authorization", {
+        "status": outcome, "error-code": error_code, "editing": str(editor).lower(),
+    }, language=language)
+    if editor:
+        html = _with_copy_editor(html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 @router.api_route("/settings/{section}", methods=["GET", "HEAD"])
 def settings_section_route(request: Request, section: str,
                            args: dict[str, str] = Depends(require_page_auth)):
     if section not in {"appearance", "playback", "jav", "search", "content", "library",
-                       "subscriptions", "downloads", "network", "maintenance", "diagnostics"}:
+                       "subscriptions", "ai", "downloads", "network", "maintenance", "diagnostics"}:
         raise HTTPException(404, "not found")
     return index(request, args)
 
@@ -1056,6 +1114,7 @@ def entity_route(request: Request, name: str,
 @router.api_route("/series", methods=["GET", "HEAD"])
 @router.api_route("/tags", methods=["GET", "HEAD"])
 @router.api_route("/jav", methods=["GET", "HEAD"])
+@router.api_route("/ai", methods=["GET", "HEAD"])
 @router.api_route("/unseen", methods=["GET", "HEAD"])
 @router.api_route("/watch-later", methods=["GET", "HEAD"])
 @router.api_route("/flagged", methods=["GET", "HEAD"])

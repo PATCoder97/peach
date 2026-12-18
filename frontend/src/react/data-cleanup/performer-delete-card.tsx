@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { RiDeleteBinLine } from '@remixicon/react';
+import { DeleteIcon } from '../components/action-icons';
 import { useQuery } from '@tanstack/react-query';
 import { entityFaceImg } from '@peach/card-art';
 import { entityPath, esc, firstGrapheme, fmtSize } from '@peach/legacy/core';
@@ -123,13 +123,13 @@ export function PerformerDeleteCard({ toast }: { toast(message: string): void })
       <Note tone="error" title={t('cleanup:performerDelete.loadFailed')}
         action={<Button variant="secondary" size="small" onClick={() => void query.refetch()}>{t('cleanup:shared.retry')}</Button>}>
         {errorMessage(query.error)}</Note>
-    </Fieldset> : <DataTable label={t('cleanup:performerDelete.tableLabel')} title={t('cleanup:tools.bulkDelete')} titleId="batch-delete-title" unit={t('cleanup:performerDelete.unit')}
+    </Fieldset> : <DataTable preferenceId="performer-delete" label={t('cleanup:performerDelete.tableLabel')} title={t('cleanup:tools.bulkDelete')} titleId="batch-delete-title" unit={t('cleanup:performerDelete.unit')}
       description={BATCH_DELETE_TEXT} items={items} columns={columns}
       rowId={person => String(person.entity_id)} rowLabel={person => entityDisplayName('performer', person.k, person.entity_id)}
       selected={selected} onSelected={setSelected}
       toolbarActions={<IndexSearch label={t('cleanup:performerDelete.search')} value={search} onQuery={value => { setSearch(value); setSelected([]) }} />}
       actions={(chosen, clear) => [{ action: deleteVideos(), items: chosen, host, done: clear,
-        rowAction: { label: t('cleanup:performerDelete.deleteVideosForRow'), icon: RiDeleteBinLine } }]} />}
+        rowAction: { label: t('cleanup:performerDelete.deleteVideosForRow'), icon: DeleteIcon } }]} />}
     {error ? <Note tone="error" title={t('cleanup:performerDelete.planFailed')}>{error}</Note> : null}
     {result ? <Note tone={failures.length ? 'warning' : 'info'} title={t('cleanup:performerDelete.purged', { count: result.purged })}
       extra={failures.length ? <div className="flex flex-col gap-2 text-body-2-regular wrap-anywhere">

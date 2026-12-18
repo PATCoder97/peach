@@ -7,11 +7,11 @@
       "mismatch": "Nội dung tải xuống không khớp tác phẩm đích",
       "network": "Mạng tạm thời không khả dụng",
       "no_source": "Không có nguồn tải khả dụng hoặc tiến độ lâu không cập nhật",
-      "not_accepted": "Ổ đĩa đám mây không nhận nhiệm vụ",
+      "not_accepted": "Người tải xuống không chấp nhận tác vụ",
       "not_landed": "Không tìm thấy tệp tải xuống trong thư mục đích",
       "quota": "Đã hết hạn mức tải xuống",
       "rejected": "Ổ đĩa đám mây từ chối tải nguồn này",
-      "removed": "Tác vụ ổ đĩa đám mây đã bị xóa",
+      "removed": "Tác vụ đã bị xóa khỏi trình tải xuống",
       "storage": "Bộ nhớ ổ đĩa đám mây đã đầy"
     },
     "postprocess": {
@@ -33,7 +33,11 @@
       "selected": "Đã chọn",
       "stalled": "Lâu chưa hoàn tất",
       "submit_pending": "Đang chờ gửi lại",
-      "submitted": "Đã gửi"
+      "submitted": "Đã gửi",
+      "local": {
+        "remote_done": "Tải xuống hoàn tất",
+        "remote_running": "Đang tải xuống"
+      }
     }
   },
   "http": {
@@ -85,11 +89,13 @@
     "paused": {
       "config": {
         "hint": "Tiếp tục sau khi cài đặt tải xuống được sửa",
-        "reason": "Vấn đề cài đặt ổ đĩa đám mây hoặc đăng nhập"
+        "reason": "Kênh tải xuống tạm thời không khả dụng"
       },
       "message": "{{reason}}, đã tạm dừng; {{hint}}",
       "network": {
-        "hint": "Tiếp tục lại khi CloudDrive2 hoạt động trở lại",
+        "connectionRefused": "CloudDrive2 từ chối kết nối",
+        "hint": "Tiếp tục sau khi dịch vụ tải xuống hoạt động trở lại",
+        "timeout": "Đã hết thời gian kết nối với CloudDrive2",
         "reason": "Không thể truy cập CloudDrive2"
       },
       "quota": {
@@ -98,7 +104,7 @@
       },
       "search": {
         "hint": "Tự động tiếp tục",
-        "reason": "Tìm kiếm tài nguyên không có sẵn"
+        "reason": "Tìm kiếm torrent không khả dụng"
       },
       "storage": {
         "hint": "Tiếp tục sau khi bạn giải phóng dung lượng hoặc nâng cấp",
@@ -160,6 +166,27 @@
     }
   },
   "releaseNotes": {
+    "v0-65-0": {
+      "headline": "Tải torrent, phát video theo phân đoạn và xử lý tệp trùng",
+      "items": {
+        "bt-downloads": {
+          "title": "Gửi liên kết magnet đến trình tải torrent",
+          "body": "Kết nối Transmission hoặc aria2 để theo dõi quá trình tải, nhập tệp vào thư viện và tiếp tục seed."
+        },
+        "segmented-playback": {
+          "title": "Phát video tương thích sớm hơn",
+          "body": "Khi toàn bộ tệp MP4 chưa sẵn sàng, trình phát tương thích có thể phát theo từng phân đoạn."
+        },
+        "keep-duplicate": {
+          "title": "Chọn tệp trùng cần giữ",
+          "body": "Chọn tệp cần giữ trong nhóm trùng lặp rồi chuyển các tệp còn lại vào Thùng rác."
+        },
+        "macos-background-updates": {
+          "title": "macOS tải bản cập nhật trong nền",
+          "body": "Bản cập nhật tải trong nền và chỉ cài đặt sau khi bạn xác nhận và các tác vụ đã lưu xong."
+        }
+      }
+    },
     "v0-54-0": {
       "headline": "Bản phát hành JAV mới và quét SMB nhanh hơn",
       "items": {
@@ -238,7 +265,7 @@
           "title": "Đồng bộ theo thư viện"
         },
         "new-releases-multiselect": {
-          "body": "Thêm một số vào Muốn hoặc tìm kiếm torrent cùng một lúc",
+          "body": "Thêm nhiều vào Wanted hoặc tìm kiếm torrent cùng một lúc",
           "title": "Chọn nhiều bản phát hành mới"
         },
         "reorder": {
@@ -259,26 +286,6 @@
         }
       }
     },
-    "v0-60-0": {
-      "headline": "Thao tác nhanh và lọc cột theo khoảng",
-      "items": {
-        "work-actions": {"title": "Thao tác ngay trên thẻ và hàng", "body": "Nhấp chuột phải vào thẻ hoặc hàng để mở menu thao tác, hoặc dùng cột thao tác trong thư viện."},
-        "range-filters": {"title": "Lọc theo khoảng ngày và giá trị", "body": "Đặt khoảng ngày hoặc giá trị trong bộ lọc cột; chuyển giữa dạng thẻ và danh sách vẫn giữ bộ lọc."}
-      }
-    },
-    "v0-59-0": {
-      "headline": "Tiếng Việt, chỉnh sửa thông tin và browser Docker",
-      "items": {
-        "contribute-performer-names": {"title": "Đóng góp tên người biểu diễn", "body": "Gửi tên tiếng Trung để xét duyệt hoặc xem trước thông tin công khai bạn có thể chọn chia sẻ."},
-        "edit-work-details": {"title": "Sửa thông tin và ảnh bìa tác phẩm", "body": "Sửa thông tin cạnh tiêu đề và chọn ảnh tải lên, khung hình video hoặc ảnh mẫu làm ảnh bìa."},
-        "library-filters": {"title": "Bộ lọc thư viện", "body": "Tìm và chọn giá trị trong bộ lọc ở tiêu đề cột, gồm điểm đánh giá và độ phân giải trong thư viện."},
-        "select-duplicates": {"title": "Chọn bản trùng để đưa vào thùng rác", "body": "Chọn từng bản sao, xem số bản còn lại và hoàn tác việc chuyển vào thùng rác."},
-        "vietnamese-interface": {"title": "Tiếng Anh và tiếng Việt", "body": "Chọn tiếng Anh hoặc tiếng Việt trong phần Ngôn ngữ giao diện. Lựa chọn tiếng Việt trước đây được giữ lại."},
-        "edit-details": {"title": "Sửa thông tin phim ngay tại trang chi tiết", "body": "Chỉnh sửa thông tin và thay ảnh bìa tại trang chi tiết; quá trình thu thập giữ nguyên các giá trị bạn đã sửa."},
-        "table-filters": {"title": "Lọc và chọn qua nhiều trang", "body": "Tìm trong bộ lọc ở tiêu đề cột và chọn các mục khớp qua nhiều trang trong thư viện và bảng rà soát."},
-        "docker-browser": {"title": "Ảnh Docker có trình duyệt tùy chọn", "body": "Biến thể browser giữ Chromium và noVNC cùng ứng dụng mới; hồ sơ trình duyệt được lưu trong volume dữ liệu."}
-      }
-    },
     "v0-58-0": {
       "headline": "Giao diện hoàn toàn bằng tiếng Anh, thiết lập NAS dễ dàng hơn",
       "items": {
@@ -297,6 +304,108 @@
         "english-interface": {
           "body": "Các trang, tin nhắn và tiến trình công việc đều có thể hiển thị bằng tiếng Anh",
           "title": "Giao diện đầy đủ tiếng Anh"
+        }
+      }
+    },
+    "v0-64-0": {
+      "headline": "Thông báo, bản cập nhật nhỏ hơn và tùy chỉnh điều hướng",
+      "items": {
+        "notifications": {
+          "title": "Xem thông báo và các mục cần chú ý",
+          "body": "Mở trung tâm thông báo trên thanh công cụ để xem thông tin cập nhật, phát video, đề xuất và các mục cần chú ý."
+        },
+        "smaller-updates": {
+          "title": "Tải bản cập nhật desktop nhỏ hơn",
+          "body": "Ứng dụng desktop tải bản cập nhật có chữ ký với dung lượng nhỏ hơn khi có bản vá phù hợp phiên bản đang dùng."
+        },
+        "online-tag-controls": {
+          "title": "Kiểm soát thẻ và video trực tuyến",
+          "body": "Ẩn thẻ hoặc chặn video có thẻ đó độc lập, chọn áp dụng cho Theo dõi hoặc Tác phẩm JAV mới."
+        },
+        "toolbar-order": {
+          "title": "Tùy chỉnh thanh công cụ trên cùng",
+          "body": "Chọn các nút hiển thị và thứ tự của chúng trong Cài đặt giao diện và điều hướng."
+        }
+      }
+    },
+    "v0-63-0": {
+      "headline": "AI quản lý thư viện, quản lý tệp, phản hồi và tìm kiếm",
+      "items": {
+        "library-ai": {
+          "title": "Tìm kiếm và sắp xếp thư viện bằng AI",
+          "body": "Kết nối dịch vụ AI trong Cài đặt để tìm kiếm thư viện, dịch tiêu đề và tóm tắt hoặc đề xuất thẻ."
+        },
+        "file-management": {
+          "title": "Duyệt và quản lý tệp media",
+          "body": "Mở Duyệt tệp trong thanh bên để tìm kiếm, chọn, di chuyển tệp toàn màn hình hoặc khôi phục từ Thùng rác."
+        },
+        "in-app-feedback": {
+          "title": "Gửi phản hồi kèm ảnh chụp màn hình",
+          "body": "Gửi phản hồi bằng nút góc dưới bên phải, chú thích ảnh chụp màn hình và chọn dữ liệu chẩn đoán và nội dung đăng lên GitHub."
+        },
+        "list-search": {
+          "title": "Tìm kiếm trên nhiều danh sách hơn",
+          "body": "Tìm theo từ khóa trong nội dung theo dõi, đăng ký JAV, danh sách phát, lịch sử tác vụ và các danh sách khác."
+        }
+      }
+    },
+    "v0-62-0": {
+      "headline": "Nhập video đã tải, duyệt tệp trên máy chủ và chọn nhiều mục",
+      "items": {
+        "qbittorrent-intake": {
+          "title": "Nhập video tải xong từ qBittorrent",
+          "body": "Kết nối qBittorrent và ánh xạ thư mục tải xuống để theo dõi tiến độ và tự động nhập các tệp đã tải xong vào Peach."
+        },
+        "server-media-browse": {
+          "title": "Duyệt tệp trên máy chủ",
+          "body": "Trên NAS hoặc máy chủ không có giao diện đồ họa, mở Chi tiết lưu trữ hoặc phát video để duyệt thư mục đã gắn và tìm tệp."
+        },
+        "drag-to-select": {
+          "title": "Kéo để chọn nhiều video",
+          "body": "Kéo để chọn thẻ hoặc dòng trong danh sách và thao tác hàng loạt với các tác phẩm mới trên trang chủ hoặc trang hồ sơ."
+        }
+      }
+    },
+    "v0-61-0": {
+      "headline": "Quét theo thư mục và bổ sung nguồn metadata Âu Mỹ",
+      "items": {
+        "library-folder-scan": {
+          "title": "Quét từng thư mục",
+          "body": "Chọn một thư mục trong menu quét để quét thư mục đó và các thư mục con."
+        },
+        "western-metadata-sources": {
+          "title": "Bổ sung metadata và ảnh bìa Âu Mỹ",
+          "body": "Cấu hình StashDB hoặc ThePornDB để bổ sung metadata và ảnh bìa cho các video thiếu trong danh mục chính thức."
+        }
+      }
+    },
+    "v0-60-0": {
+      "headline": "Chọn phiên bản nào đến trước",
+      "items": {
+        "download-edition-order": {
+          "body": "Kéo các phiên bản theo thứ tự trong cài đặt tải xuống, sau đó lưu để ưu tiên các kết quả phù hợp bằng cách thêm và Truy nã chỉ bằng một cú nhấp chuột",
+          "title": "Phiên bản tải xuống ưa thích"
+        }
+      }
+    },
+    "v0-59-0": {
+      "headline": "Lọc bộ sưu tập của bạn và chỉnh sửa chi tiết video",
+      "items": {
+        "contribute-performer-names": {
+          "body": "Gửi tên tiếng Trung để xét duyệt hoặc xem trước thông tin công khai bạn có thể chọn chia sẻ.",
+          "title": "Đóng góp tên người biểu diễn"
+        },
+        "edit-work-details": {
+          "body": "Sửa thông tin cạnh tiêu đề và chọn ảnh tải lên, khung hình video hoặc ảnh mẫu làm ảnh bìa.",
+          "title": "Chỉnh sửa chi tiết và bìa video"
+        },
+        "library-filters": {
+          "body": "Tìm kiếm và chọn giá trị bộ lọc trong tiêu đề bảng, bao gồm xếp hạng và độ phân giải trong Bộ sưu tập",
+          "title": "Bộ lọc bộ sưu tập"
+        },
+        "select-duplicates": {
+          "body": "Chọn từng bản sao, xem số bản còn lại và hoàn tác việc chuyển vào thùng rác.",
+          "title": "Chọn bản trùng để đưa vào thùng rác"
         }
       }
     }
@@ -329,7 +438,7 @@
       "alias-flat-names": "Tên nhãn và dòng sản phẩm",
       "tag-vocabulary": "Thẻ đã ngừng hoạt động",
       "feed-bluray-duplicates": "Bản phát hành Blu-ray trùng lặp",
-      "want-image-acquired": "Muốn được đánh dấu có được bằng bìa",
+      "want-image-acquired": "Video mong muốn được đánh dấu là có được bìa",
       "download-text-codes": "Ghi chú tải xuống đám mây",
       "unconfirmed-fc2-cast": "Dàn diễn viên chưa được xác minh trên các tựa FC2",
       "descriptive-performers": "Mô tả được lưu dưới dạng người biểu diễn",
@@ -389,7 +498,7 @@
         "title": "Tính năng bổ sung của hệ thống"
       },
       "sidecar-assets": {
-        "summary": "Các tệp NFO, áp phích, fanart và hình thu nhỏ ảnh chụp màn hình mà các phiên bản cũ hơn được liệt kê là tác phẩm sẽ rời khỏi bộ sưu tập. Các tệp không được chạm vào.",
+        "summary": "Các tệp NFO, áp phích, fanart và hình thu nhỏ ảnh chụp màn hình mà các phiên bản cũ hơn liệt kê dưới dạng video sẽ rời khỏi bộ sưu tập. Các tệp không được chạm vào.",
         "title": "Các tệp và áp phích NFO"
       },
       "avatar-faces": {
@@ -425,8 +534,8 @@
         "summary": "Các phiên bản Blu-ray được liệt kê bên cạnh phiên bản phát trực tuyến DMM của chúng trong Bản phát hành mới sẽ bị xóa."
       },
       "want-acquired": {
-        "title": "Muốn được đánh dấu có được bằng bìa",
-        "summary": "Muốn được đánh dấu là có được vì ảnh bìa xuất hiện đầu tiên dẫn đến video hoặc quay lại mong muốn."
+        "title": "Video mong muốn được đánh dấu là có được bìa",
+        "summary": "Các video mong muốn được đánh dấu là có được vì ảnh bìa xuất hiện đầu tiên sẽ trỏ đến video hoặc quay lại Tìm kiếm."
       },
       "download-text": {
         "title": "Ghi chú tải xuống đám mây",
@@ -495,12 +604,17 @@
       "database": {
         "description": "Tác phẩm, nhân vật, thẻ và lịch sử xem",
         "label": "Cơ sở dữ liệu",
-        "note": "Toàn bộ dữ liệu Peach nằm ở đây. Xóa sẽ làm trống thư viện nội dung."
+        "note": "Xóa cơ sở dữ liệu sẽ xóa tất cả dữ liệu thu thập"
       },
       "downloads": {
         "description": "Ảnh bìa, ảnh đại diện, logo hãng và trang web lưu đệm được tải từ nguồn thông tin",
         "label": "Ảnh bìa và thông tin trực tuyến",
         "note": "Dữ liệu bị xóa phải tải lại; không thể lấy lại từ nguồn đã ngừng hoạt động"
+      },
+      "follow_snapshots": {
+        "description": "Các câu trả lời gốc được lưu khi Peach kiểm tra các nguồn được theo dõi",
+        "label": "Theo dõi ảnh chụp nhanh nguồn",
+        "note": "Dọn dẹp giữ 3 ảnh chụp nhanh mới nhất cho mỗi nguồn và mọi ảnh chụp nhanh vẫn được các mục tham chiếu"
       },
       "logs": {
         "description": "Nhật ký hoạt động và báo cáo sự cố",
@@ -508,7 +622,7 @@
         "note": "Chỉ xóa nhật ký và báo cáo sự cố đã lưu trữ; giữ các tệp đang được ghi"
       },
       "other": {
-        "description": "Tệp trong thư mục dữ liệu không thuộc các loại ở trên",
+        "description": "Các tệp chưa được phân loại trong thư mục dữ liệu",
         "label": "Khác",
         "note": "Peach không xác định được công dụng của chúng. Hãy tự kiểm tra và xử lý."
       },
@@ -520,17 +634,27 @@
       "previews": {
         "description": "Ảnh chín khung, áp phích và bản xem trước thanh tiến trình được trích từ video",
         "label": "Ảnh xem trước",
-        "note": "Tạo lại cần đọc toàn bộ video và tải lại video trên đám mây nên không dọn mục này tại đây"
+        "note": "Xây dựng lại các bản xem trước đọc toàn bộ video và tải xuống lại video trên ổ đĩa đám mây"
+      },
+      "project_archives": {
+        "description": "Các tệp dự án được lưu trữ cục bộ như bản dựng, tạo phẩm xác minh và bản sao lưu hoạt động",
+        "label": "Lưu trữ dự án địa phương",
+        "note": "Xem lại các tệp này một cách riêng lẻ trước khi lưu trữ hoặc xóa chúng"
       },
       "records": {
-        "description": "Điểm tiếp tục, biên nhận sửa tự động, danh sách cần rà soát và bản lưu trữ",
+        "description": "Tiếp tục các nhiệm vụ chưa hoàn thành và xem kết quả sửa chữa tự động, danh sách đánh giá và lưu trữ",
         "label": "Bản ghi tác vụ và rà soát",
         "note": "Xóa sẽ làm mất tiến độ tác vụ và kết luận kiểm tra chưa xử lý"
       },
+      "source_snapshots": {
+        "description": "Các trang, phản hồi và tệp gốc được lưu trong khi tìm nạp siêu dữ liệu",
+        "label": "Ảnh chụp nhanh nguồn siêu dữ liệu",
+        "note": "Peach sử dụng lại các tệp này và có thể cần tìm nạp lại nếu chúng bị xóa"
+      },
       "sources": {
-        "description": "Thông tin và bản ghi gốc được nhập từ phần mềm khác",
-        "label": "Thông tin đã nhập",
-        "note": "Peach không thể tạo lại dữ liệu này; sau khi xóa chỉ có thể nhập lại"
+        "description": "Dữ liệu được nhập từ các ứng dụng khác và lịch sử duyệt web được lưu cục bộ",
+        "label": "Dữ liệu đã nhập và lịch sử duyệt web",
+        "note": "Peach không thể tạo lại những bản ghi gốc này"
       },
       "thumbnails": {
         "description": "Bản thu nhỏ của ảnh bìa và ảnh đại diện dùng trong danh sách và lưới",
@@ -588,8 +712,8 @@
     "timeline-thumbnails": "Tạo ảnh thu nhỏ video",
     "upgrade-library": "Tự động sửa chữa metadata",
     "upgrade-repairs": "Tự động sửa",
-    "want-scrape": "Muốn lấy metadata",
-    "want-search": "Muốn tìm kiếm tài nguyên"
+    "want-scrape": "Tìm nạp siêu dữ liệu mong muốn",
+    "want-search": "Tìm kiếm tài nguyên mong muốn"
   },
   "taskRun": {
     "progress": {
@@ -782,8 +906,8 @@
     "skipped": "Đã bỏ qua ",
     "skipNoSite": "{{count}} không có trang web chính thức để hỏi",
     "skipRecentMiss": "{{count}} trang web gần đây được báo cáo là mất tích",
-    "skipPaused": "{{count}} trong khi nguồn nguội đi",
-    "skipDeferred": "{{count}} còn lại cho vòng tiếp theo (đã sử dụng hết hạn ngạch mạng)",
+    "skipPaused": "{{count}} vì nguồn tạm thời không có",
+    "skipDeferred": "{{count}} được hoãn lại cho đến vòng tiếp theo sau khi đạt đến giới hạn yêu cầu",
     "remainingNext": "{{count}} còn lại, xếp hàng cho vòng tiếp theo",
     "remainingLater": "{{count}} còn lại cho lần sau",
     "seedAliases": "Bí danh {{count}}",
@@ -802,31 +926,126 @@
     "scheduled": "Đã lên lịch {{count}} thao tác",
     "videoUpgraded": "Nâng cấp metadata video đã hoàn tất",
     "videosUpgraded": "Metadata được nâng cấp cho {{count}} video",
-    "videosDeferred": "{{count}} bị hoãn: thư mục không thể đọc được hoặc nguồn đang nguội dần",
+    "videosDeferred": "{{count}} bị hoãn vì không thể đọc được thư mục hoặc nguồn tạm thời không có",
     "videosMalformed": "{{count}} không thành công: đường dẫn không được nhận dạng",
     "dimensionsMeasured": "Kích thước hiển thị được đo lại",
     "deferredBy": "Đã hoãn: {{reason}}",
     "deferMountMedia": "Không thể đọc được thư mục của video, sẽ thử lại khi quá trình gắn kết hoạt động trở lại",
     "deferMountDimensions": "Không thể đọc được thư mục của video, sẽ đo lại khi quá trình gắn kết hoạt động trở lại",
     "deferBilling": "Lưu lượng truy cập trên nguồn được đo chưa được xác nhận, sẽ đo lại sau",
-    "deferCooling": "Nguồn metadata đang nguội dần, sẽ thử lại khi có sẵn",
+    "deferCooling": "Nguồn siêu dữ liệu tạm thời không khả dụng. Quá trình xử lý sẽ tiếp tục khi có sẵn",
     "faceModelFetched": "Đã tải mẫu khuôn mặt xuống",
     "matchModelFetched": "Đã tải xuống mô hình khớp khuôn mặt",
     "faceModelsReady": "Mẫu khuôn mặt đã sẵn sàng"
   },
   "api": {
+    "feedback": {
+      "accessRequired": "Mở Phản hồi trên máy tính chạy Peach. Để gửi phản hồi từ thiết bị này, hãy đặt mật khẩu truy cập trong Mạng và truy cập trên máy tính đó, sau đó mở Peach tại đây và nhập mật khẩu.",
+      "issueTemplate": {
+        "bugDescription": "Chuyện gì đã xảy ra",
+        "reproduction": "Các bước để tái tạo",
+        "logs": "Nhật ký và ảnh chụp màn hình (tùy chọn)",
+        "useCase": "Trường hợp sử dụng",
+        "desiredBehavior": "Hành vi mong muốn",
+        "additionalContext": "Ngữ cảnh bổ sung (tùy chọn)",
+        "environmentPeach": "Phiên bản đào hoặc bản dựng",
+        "environmentSystem": "Phiên bản và kiến trúc hệ điều hành",
+        "environmentInstall": "Cách cài đặt",
+        "environmentPython": "Phiên bản Python (cài đặt nguồn, tùy chọn)",
+        "environmentHealth": "Phản hồi `/healthz` (tùy chọn)",
+        "environment": "Theo môi trường"
+      },
+      "rateLimited": "Quá nhiều phản hồi được gửi. Hãy thử lại sau.",
+      "unavailable": "Việc gửi phản hồi chưa được đặt cấu hình cho phiên bản Peach này.",
+      "tooLarge": "Các tệp đính kèm này quá lớn. Hãy xóa một số hình ảnh và thử lại.",
+      "invalid": "Báo cáo này không hợp lệ. Nhập mô tả và thêm hình ảnh một lần nữa.",
+      "unknown": "Không thể xác nhận phản hồi của bạn đã được nhận. Hãy thử lại sau.",
+      "sendFailed": "Không thể gửi phản hồi của bạn. Hãy thử lại sau."
+    },
+    "aiLibrary": {
+      "invalidSearch": "Nhập tìm kiếm và chọn phạm vi hợp lệ.",
+      "invalidCustomTask": "Kiểm tra tên tác vụ, lời nhắc và đầu vào",
+      "customTaskChanged": "Tác vụ tùy chỉnh này đã thay đổi trong một cửa sổ khác. Tải lại và thử lại",
+      "customTaskMissing": "Không thể tìm thấy tác vụ tùy chỉnh này",
+      "customTaskConnection": "Điểm cuối dịch vụ đã thay đổi. Lưu lại cài đặt kết nối tác vụ",
+      "invalidPrompt": "Chọn phạm vi lời nhắc hợp lệ hoặc rút ngắn lời nhắc trước khi lưu.",
+      "credentialTransport": "Gửi khóa API qua HTTPS hoặc qua địa chỉ loopback cục bộ.",
+      "privateAccess": "Các dịch vụ AI đã lưu không khả dụng trên các kết nối công cộng hoặc proxy. Mở AI Connections trên máy tính chạy Peach.",
+      "lanSignIn": "Đăng nhập vào Peach để sử dụng các kết nối AI đã lưu. Ở chế độ truy cập mở, quản trị viên có thể bật quyền truy cập mạng LAN cho đăng ký ChatGPT.",
+      "searchUnsupported": "Không tìm thấy bộ lọc được hỗ trợ. Thêm từ khóa, người biểu diễn, năm hoặc thẻ.",
+      "invalidHelpQuestion": "Nhập câu hỏi trợ giúp từ 1 đến 500 ký tự.",
+      "invalidHelpImage": "Sử dụng một hình ảnh tĩnh PNG, JPEG hoặc WebP có dung lượng tối đa 4 MB.",
+      "invalidAttachmentText": "Đính kèm văn bản UTF-8 có thể đọc được. Có thể gửi tối đa 64 KB.",
+      "attachmentTooLarge": "Tệp đính kèm vượt quá giới hạn kích thước yêu cầu.",
+      "helpImageModel": "Dịch vụ AI không thể xử lý hình ảnh. Kiểm tra xem mẫu đã chọn có chấp nhận hình ảnh không, sau đó thử lại.",
+      "invalidVideoAttachment": "Chọn tệp video MP4, MOV, MPEG hoặc WebM có thể đọc được lên tới 50 MB.",
+      "videoAttachmentUnsupported": "Kết nối này không thể gửi video gốc. Chọn mô hình và kết nối tương thích với OpenAI chấp nhận đầu vào video.",
+      "videoAttachmentRejected": "Dịch vụ AI đã chọn không thể xử lý video gốc. Kiểm tra các định dạng và giới hạn được hỗ trợ hoặc chọn một kiểu video khác.",
+      "videoAttachmentQuestion": "Nói những gì bạn muốn mô hình phân tích trong video.",
+      "onlyOneAttachment": "Đính kèm một tệp cho mỗi tin nhắn.",
+      "helpImageUnclear": "Peach không thể xác định cài đặt hoặc lỗi trong tệp đính kèm. Hãy thử chụp ảnh màn hình rõ ràng hơn hoặc nhập văn bản lỗi có liên quan.",
+      "helpUnavailable": "Tìm kiếm trang web của Peach không có sẵn. Hãy thử lại sau hoặc mở hướng dẫn trợ giúp.",
+      "invalid": "Kiểm tra cài đặt dịch vụ, kiểu máy và tác vụ AI.",
+      "unconfigured": "Trước tiên hãy thiết lập khóa API cho dịch vụ AI này.",
+      "endpoint": "Kiểm tra URL cơ sở API, DNS và cổng. Điểm cuối từ xa yêu cầu HTTPS. Địa chỉ loopback cũng hỗ trợ HTTP.",
+      "endpointKey": "Điểm cuối đã thay đổi. Nhập khóa API cho điểm cuối mới.",
+      "customLabel": "Nhập tên nhà cung cấp tối đa 80 ký tự.",
+      "changed": "Siêu dữ liệu hoặc cài đặt của video đã thay đổi. Hãy làm mới và thử lại.",
+      "notFound": "Video này không còn trong bộ sưu tập.",
+      "noImage": "Hình ảnh đã chọn không có sẵn. Chọn một hình ảnh khác.",
+      "noOfficialImages": "Không có ảnh tĩnh chính thức nào có sẵn. Hãy thử xem trước dòng thời gian hoặc bìa.",
+      "invalid_output": "Mô hình trả về không có kết quả có thể sử dụng được. Hãy thử lại hoặc chọn một mẫu khác.",
+      "usageUnavailable": "Không thể đọc cách sử dụng AI. Hãy làm mới để thử lại.",
+      "permission_required": "Cho phép sử dụng gói trên trang ủy quyền ChatGPT.",
+      "oauthAuth": "Peach không thể đọc hoặc cập nhật ủy quyền ChatGPT đã lưu. Hãy kiểm tra quyền truy cập vào thư mục dữ liệu Peach và thử lại.",
+      "oauthCallbackUnavailable": "Peach không thể khởi động trình nghe ủy quyền cục bộ. Hãy thử kết nối lại gói ChatGPT của bạn.",
+      "destination": "Kiểm tra máy chủ hoặc bí danh SSH, tên vùng chứa và mã ghép nối.",
+      "nasBusy": "Một hoạt động đăng ký NAS khác đang được tiến hành. Đợi nó kết thúc.",
+      "nasPairExpired": "Mã ghép nối này đã hết hạn hoặc thuộc về một NAS khác. Tạo mã mới trên NAS mục tiêu.",
+      "nasConnectionFailed": "NAS đã không hoàn thành hoạt động. Kiểm tra độ tin cậy của máy chủ SSH, quyền truy cập khóa, quyền của bộ chứa và cả hai bản cài đặt Peach đều được cập nhật.",
+      "expired": "Kết nối hoặc ứng viên đã hết hạn. Tạo lại hoặc kết nối lại.",
+      "unavailable": "Mô hình hoặc kế hoạch này không thể hoàn thành yêu cầu.",
+      "alreadySaved": "Văn bản nguồn này đã có bản dịch sang ngôn ngữ đó.",
+      "provider": "Dịch vụ AI này không khả dụng.",
+      "model_not_found": "ID mẫu này bị thiếu trong danh mục. Kiểm tra tên model được cung cấp bởi dịch vụ.",
+      "auth": "Dịch vụ AI đã từ chối thông tin đăng nhập. Kiểm tra khóa API và quyền truy cập.",
+      "rate_limit": "Dịch vụ AI đang nhận được quá nhiều yêu cầu. Hãy thử lại ngay.",
+      "quota": "Dịch vụ AI đã hết hạn ngạch. Kiểm tra việc sử dụng và thanh toán của bạn.",
+      "refused": "Mô hình đã từ chối xử lý đầu vào này.",
+      "network": "Không thể kết nối với dịch vụ AI. Kiểm tra mạng của bạn.",
+      "upstream": "Dịch vụ AI không hoàn thành yêu cầu. Hãy kiểm tra cài đặt kiểu máy hoặc thử lại sau."
+    },
+    "fileBrowser": {
+      "invalidRequest": "Yêu cầu thao tác tệp không hợp lệ.",
+      "invalidName": "Nhập tên tệp hoặc thư mục hợp lệ.",
+      "invalidTarget": "Chọn một điểm đến khác trong cùng một thư mục phương tiện.",
+      "configuredRoot": "Đường dẫn này chồng lên một thư mục phương tiện được cấu hình. Mở thư mục đó trực tiếp hoặc thay đổi mount trong Cài đặt.",
+      "catalogConflict": "Bản ghi danh mục đã sử dụng đường dẫn đích.",
+      "changed": "Tệp hoặc bản ghi danh mục đã thay đổi. Hãy làm mới thư mục và thử lại.",
+      "catalogRolledBack": "Cập nhật danh mục không thành công. Tệp đã được chuyển trở lại. {{error}}",
+      "rollbackFailed": "Việc cập nhật danh mục và di chuyển trở lại đều thất bại. Kiểm tra đường dẫn nguồn và đích. {{error}}",
+      "targetExists": "Một mục có cùng tên đã tồn tại ở đích.",
+      "sourceMissing": "Tệp hoặc thư mục đích không còn tồn tại. Hãy làm mới và thử lại.",
+      "unverified": "Không thể xác minh kết quả lưu trữ. Làm mới thư mục để kiểm tra những gì đã thay đổi.",
+      "operationFailed": "Thao tác tệp không thành công. {{error}}",
+      "trashMissing": "Mục này bị thiếu trong thùng rác của tệp.",
+      "restoreInBrowser": "Tệp này nằm trong thùng rác của tệp. Mở nó từ Duyệt tệp để khôi phục mục."
+    },
     "listening": {
       "outsideLan": "Địa chỉ này chỉ chấp nhận kết nối từ mạng cục bộ"
     },
     "auth": {
       "invalidRememberDays": "Hãy chọn thời gian duy trì đăng nhập hợp lệ",
+      "loginFormInvalid": "Biểu mẫu đăng nhập có quá nhiều trường.",
+      "loginFormTooLarge": "Biểu mẫu đăng nhập quá lớn.",
       "sessionNotSaved": "Không thể nhớ thiết bị này. Kiểm tra xem thư mục dữ liệu có thể ghi được không, sau đó thử lại.",
-      "submitFromSettings": "Hãy gửi từ phần cài đặt Peach",
+      "submitFromSettings": "Peach không thể xác minh yêu cầu này đến từ đâu. Mở trực tiếp phiên bản Peach này và thử lại hành động ban đầu.",
       "tooManyAttempts": "Bạn đã thử quá nhiều lần. Hãy thử lại sau một phút.",
       "assetTokenRequired": "?t=<access token> cần thiết"
     },
     "configuration": {
       "accessAlreadySet": "Quyền truy cập đã được thiết lập. Làm mới trang.",
+      "invalidLibraryHealthSelection": "Lựa chọn vấn đề thu thập không hợp lệ. Hãy làm mới và thử lại.",
       "accessChanged": "Cài đặt truy cập đã thay đổi. Hãy làm mới trước khi lưu.",
       "accessChangedRetry": "Cài đặt truy cập đã thay đổi. Hãy làm mới rồi thử lại.",
       "accessSaving": "Đang lưu cài đặt truy cập. Hãy thử lại sau.",
@@ -850,6 +1069,7 @@
       "deviceGone": "Thiết bị này không còn trong danh sách.",
       "dockerUpdateOnly": "Cập nhật bằng một cú nhấp chuột chỉ có sẵn cho hình ảnh Docker.",
       "enabledNotBoolean": "enabled phải là true hoặc false",
+      "desktopAlertsUnavailable": "Định cấu hình cảnh báo trên màn hình trên máy tính chạy khay Windows hoặc thanh menu Mac.",
       "errorLogUnwritable": "Không ghi được nhật ký lỗi",
       "fieldNotText": "{{field}} phải là văn bản.",
       "fileManaged": "Bản triển khai này quản lý dịch vụ bằng tệp cấu hình",
@@ -863,6 +1083,7 @@
       "noLocalCertificate": "Thiết bị này không cung cấp chứng chỉ HTTPS cục bộ.",
       "noUpgradeReview": "Chưa có bản ghi kiểm tra nâng cấp",
       "openDiagnosticsOnHost": "Hãy mở chẩn đoán hệ thống trên máy đang chạy Peach",
+      "startupCaptureUnavailable": "Không thể cập nhật chẩn đoán khởi động cục bộ.",
       "openOnHost": "Hãy mở cấu hình trên máy đang chạy Peach",
       "passwordNotText": "Mật khẩu phải là văn bản",
       "passwordRequired": "Hãy nhập mật khẩu truy cập",
@@ -898,6 +1119,7 @@
     },
     "pages": {
       "bodyNotObject": "Nội dung yêu cầu phải là đối tượng JSON",
+      "librarySharingReview": "Làm mới trang và xem lại các quy tắc chia sẻ hiện tại trước khi chọn tham gia.",
       "needsChanges": "Có vài mục cần sửa",
       "openSetupLocally": "Hãy mở cài đặt bằng địa chỉ trên máy cục bộ",
       "passwordRequired": "Hãy nhập mật khẩu truy cập",
@@ -929,6 +1151,9 @@
       "navigationOrdersInvalid": "Thứ tự điều hướng cần các nhóm và mảng thứ tự đã biết.",
       "performerNameLanguageInvalid": "PerformanceNameLanguage chỉ chấp nhận zh-CN, ja, en, ja-local hoặc local-ja.",
       "sortControlsInvalid": "Các tùy chọn sắp xếp yêu cầu các nhóm hợp lệ, mảng thứ tự và mảng tùy chọn ẩn.",
+      "sidebarFiltersInvalid": "Nhóm hoặc thứ tự bộ lọc thanh bên không hợp lệ.",
+      "tableLayoutsInvalid": "Cài đặt bố cục cột trong bảng không hợp lệ.",
+      "browsePreferencesInvalid": "Tùy chọn duyệt hoặc giao diện không hợp lệ.",
       "profileMissing": "hồ sơ {{profile}} không tồn tại.",
       "searchHistoryLimitInvalid": "searchHistoryLimit chỉ chấp nhận số nguyên từ 0 đến {{max}}.",
       "switchNotBoolean": "{{key}} chỉ chấp nhận đúng hoặc sai.",
@@ -1007,6 +1232,9 @@
       "selectionRetryExclusive": "Không thể kết hợp chọn mục với thử lại các mục thất bại",
       "stageInvalid": "Giai đoạn xử lý không hợp lệ",
       "incrementalStageUnsupported": "Tìm tệp mới chỉ hỗ trợ quét hoặc đồng bộ",
+      "directoryOutsideLibrary": "Chọn một thư mục hợp lệ trong thư viện đã chọn",
+      "directoryUnavailable": "Không thể đọc thư mục này. Kiểm tra gắn kết hoặc quyền của nó.",
+      "directoryStageUnsupported": "Chỉ chọn một thư mục khi chạy quét",
       "previewsDisabled": "Tạo bản xem trước video đang tắt. Hãy bật trong cài đặt thư viện trước.",
       "meteredGrantNotBoolean": "Tính năng ghi đè bảo vệ việc sử dụng dữ liệu phải được bật hoặc tắt",
       "meteredGrantPreviewsOnly": "Tính năng ghi đè bảo vệ việc sử dụng dữ liệu chỉ áp dụng cho việc điền vào các bản xem trước cho các video đã chọn",
@@ -1021,13 +1249,14 @@
       "coverProcessingFailed": "Quá trình xử lý bìa không thành công ({{errorType}}) và quá trình so sánh không kết thúc. Kiểm tra nhật ký máy chủ."
     },
     "resourceSync": {
-      "addMediaDirectory": "Hãy thêm thư mục nội dung trên trang cấu hình trước"
+      "addMediaDirectory": "Hãy thêm thư mục nội dung trên trang cấu hình trước",
+      "scanExpired": "Xác nhận dọn dẹp đã hết hạn. Chạy kiểm tra lại."
     },
     "organize": {
       "sourceMissing": "Nguồn không xác định: (trống)",
       "unknownSource": "Nguồn không xác định: {{location}}",
       "confirmRequired": "Hãy xác nhận thao tác sắp xếp",
-      "unverifiedMount": "Không thể xác minh việc đổi tên trên ngàm {{location}} trên đám mây, do đó chỉ hiển thị bản xem trước và không có gì chạy",
+      "cloudRollbackRequired": "Lô PikPak trước đó có một tệp chưa được xác nhận. Quay lại lô đó trước.",
       "rollbackConfirmRequired": "Hãy xác nhận hoàn tác",
       "noBatchToRollBack": "Không có đợt nào để hoàn tác"
     },
@@ -1054,7 +1283,7 @@
       "nothingToDelete": "Không có video để xóa"
     },
     "entityBatch": {
-      "previewStale": "Hồ sơ hoặc tệp thư viện đã thay đổi. Đóng hộp thoại này và chọn lại phạm vi xóa",
+      "previewStale": "Hồ sơ hoặc tệp bộ sưu tập đã thay đổi. Đóng hộp thoại này và chọn lại phạm vi xóa",
       "selectionInvalid": "Chọn các mục hợp lệ",
       "selectionChanged": "Việc lựa chọn đã thay đổi. Hãy làm mới và thử lại",
       "operationInvalid": "Hành động hàng loạt này không được hỗ trợ"
@@ -1113,8 +1342,15 @@
       "javdbHttpStatus": "JavDB trả về HTTP {{status}}.",
       "javdbSearchLogin": "JavDB trả về trang đăng nhập nên không thể tiếp tục tìm kiếm. Hãy thử lại sau.",
       "nameEmpty": "Tên diễn viên không được để trống",
-      "cardRequired": "Hãy chọn ít nhất một thẻ diễn viên trước",
-      "cardsSpanPeople": "Những thẻ này thuộc về những người khác nhau trong cơ sở dữ liệu: {{names}}"
+      "cardRequired": "Chọn ít nhất một trang nguồn.",
+      "cardsSpanPeople": "Các trang này thuộc về những người khác nhau trong cơ sở dữ liệu: {{names}}",
+      "dmmPagesNotLinked": "Các trang DMM đã chọn không được liên kết với người biểu diễn này. Tìm kiếm lại và chọn các trang từ kết quả.",
+      "dmmSearchFailed": "Yêu cầu tìm kiếm DMM không thành công ({{error}})",
+      "catalogDateInvalid": "Chọn ngày phát hành hợp lệ",
+      "catalogFacetInvalid": "Chọn một studio hoặc thẻ hợp lệ",
+      "catalogUnavailable": "Yêu cầu danh mục DMM không thành công ({{error}})",
+      "invalidActorId": "Trang JavDB đã chọn có ID không hợp lệ.",
+      "pageLinkedElsewhere": "Một trang được chọn đã được đăng ký theo một nghệ sĩ khác."
     },
     "catalog": {
       "invalidReleaseYear": "Năm phát hành phải gồm bốn chữ số hoặc là năm chưa rõ",
@@ -1147,6 +1383,7 @@
       "invalidReleaseMetadataAction": "hành động phải được bắt đầu hoặc hủy bỏ."
     },
     "libraryShortcuts": {
+      "filterMissing": "Bộ lọc này không còn tồn tại. Chọn một bộ lọc đã lưu khác.",
       "invalidFilterHref": "URL bộ lọc quá dài hoặc sai định dạng",
       "collectionFiltersOnly": "Chỉ có thể lưu bộ lọc thư viện",
       "unsupportedFilterCondition": "Bộ lọc chứa điều kiện không được hỗ trợ",
@@ -1206,7 +1443,7 @@
       "tagsChanged": "Thẻ đã thay đổi. Hãy xem trước phạm vi thao tác một lần nữa."
     },
     "wants": {
-      "missingId": "Thiếu mã mục muốn xem"
+      "missingId": "Thiếu ID mục mong muốn."
     },
     "resourceSearch": {
       "downloadsDisabled": "Dịch vụ tải xuống đám mây chưa được bật",
@@ -1237,7 +1474,8 @@
       "invalidEvidence": "Sử dụng liên kết HTTPS công khai và xóa mọi tài khoản hoặc thông số theo dõi."
     },
     "ledger": {
-      "writeBusy": "Cơ sở dữ liệu cục bộ đang bận: quá trình ghi này đã đợi hơn {{seconds}} giây và không được lưu. Hãy thử lại sau."
+      "writeBusy": "Cơ sở dữ liệu cục bộ đang bận: quá trình ghi này đã đợi hơn {{seconds}} giây và không được lưu. Hãy thử lại sau.",
+      "writeCorrupt": "Cơ sở dữ liệu cục bộ bị hỏng. Khôi phục bản sao đã được xác minh trong Cài đặt → Bảo trì → Sao lưu."
     },
     "hardwareTranscode": {
       "backendInvalid": "PEACH_TRANSCODE_BACKEND phải là một trong {{backends}}"
@@ -1265,7 +1503,11 @@
     "strm": {
       "urlInvalid": "STRM cần địa chỉ phát HTTP hoặc HTTPS không chứa tài khoản hay mật khẩu",
       "fileTooLarge": "Tệp STRM vượt quá 64 KiB",
-      "fileUnreadable": "Chưa lấy được tệp STRM hoặc tệp không phải văn bản UTF-8",
+      "fileUnreadable": "Không thể đọc tệp STRM",
+      "fileMissing": "Không tìm thấy tệp STRM",
+      "filePermissionDenied": "Quyền bị từ chối đọc tệp STRM",
+      "fileTimedOut": "Đã hết thời gian đọc tệp STRM",
+      "fileEncodingInvalid": "Tệp STRM không phải là văn bản UTF-8",
       "singleUrlRequired": "Tệp STRM phải chứa đúng một địa chỉ phát",
       "contentUnparsable": "Không phân tích được nội dung STRM. Hãy kiểm tra địa chỉ phát và định dạng danh sách.",
       "mediaUnavailable": "Chưa lấy được nội dung STRM. Hãy kiểm tra địa chỉ phát hoặc cập nhật STRM trong công cụ tạo tệp."
@@ -1281,7 +1523,7 @@
       "backupExists": "Một bản sao lưu đã tồn tại trong cùng thư mục: {{name}}"
     },
     "javdbPublic": {
-      "budgetExceeded": "Ngân sách yêu cầu metadata cho lần chạy này đã được sử dụng hết",
+      "budgetExceeded": "Lần chạy này đã đạt đến số lượng yêu cầu, mức sử dụng dữ liệu hoặc giới hạn thời gian",
       "imageSourcePaused": "Nguồn hình ảnh tạm thời không có sẵn. Hãy thử lại sau.",
       "sourcePaused": "Nguồn metadata tạm thời không khả dụng. Hãy thử lại sau.",
       "notFound": "Không tìm thấy metadata cho mã này",
@@ -1330,7 +1572,7 @@
       "rowInvalid": "Định dạng nguồn nội dung không hợp lệ",
       "locationRequired": "Hãy chọn nguồn nội dung trong danh sách",
       "costRequired": "Hãy chọn cài đặt bảo vệ lưu lượng proxy",
-      "pathOverlaps": "Đường dẫn nội dung trùng, chứa hoặc nằm trong thư mục khác",
+      "pathOverlaps": "Đường dẫn phương tiện trùng lặp hoặc chồng lên thư mục khác",
       "mappingOverlaps": "Ánh xạ thư mục trong tệp cấu hình trùng lặp hoặc chồng chéo lẫn nhau",
       "directoryOverlaps": "Thư mục nội dung trùng, chứa hoặc nằm trong một thư mục khác đã nhập",
       "rowCount": "Thêm 1 đến 100 thư mục thư viện"
@@ -1374,7 +1616,7 @@
     },
     "desktopUninstall": {
       "deleteDataChoiceRequired": "Chọn có xóa dữ liệu Peach hay không",
-      "sourceInstall": "Với bản cài từ mã nguồn, hãy thoát khay hệ thống trước rồi xóa thủ công dự án. Thư mục dữ liệu được hiển thị bên dưới.",
+      "sourceInstall": "Để cài đặt nguồn, hãy thoát khỏi khay và xóa thư mục dự án theo cách thủ công",
       "programDirectoryUnsuitable": "Thư mục chương trình này không phù hợp để tự động gỡ cài đặt",
       "programDataOverlap": "Thư mục chương trình và dữ liệu chồng lên nhau. Gỡ cài đặt thủ công.",
       "externalDataDirectories": "Dữ liệu sử dụng các thư mục bên ngoài hoặc lồng nhau. Giữ lại dữ liệu khi gỡ cài đặt, sau đó dọn dẹp thủ công bằng danh sách thư mục.",
@@ -1391,7 +1633,7 @@
       "historyExUnsupported": "HistoryEx không có lượt truy cập web có thể nhận diện. Bản ghi tải xuống 115 không dùng làm lịch sử duyệt web được; hãy chọn tệp History.",
       "historyLocked": "Tệp lịch sử đang được sử dụng. Hãy đóng trình duyệt đó trước khi thêm.",
       "historyUnreadable": "Chưa lấy được tệp lịch sử trình duyệt. Hãy kiểm tra thư mục hồ sơ.",
-      "nameAndPathRequired": "Hãy nhập tên trình duyệt và thư mục hồ sơ",
+      "nameAndPathRequired": "Nhập thư mục hồ sơ hoặc đường dẫn tệp lịch sử. Tên tùy chỉnh có thể chứa tối đa 80 ký tự",
       "noHistoryFiles": "Không tìm thấy tệp lịch sử trình duyệt hoặc dấu trang trong thư mục",
       "browserMissing": "Nguồn trình duyệt không tồn tại",
       "operationInvalid": "Thao tác trình duyệt không hợp lệ"
@@ -1424,13 +1666,16 @@
     "organizeClouddrive": {
       "pikpakRootInvalid": "Thư mục gốc nội dung PikPak phải là đường dẫn tuyệt đối Windows đã khai báo",
       "cloudDirectoryInvalid": "Định dạng thư mục đám mây PikPak không hợp lệ",
+      "mountMismatch": "Giá đỡ CloudDrive đang hoạt động không khớp duy nhất với đường dẫn đám mây đã định cấu hình.",
+      "accountMismatch": "CloudDrive không thể xác nhận rằng thư mục này thuộc cùng một tài khoản WebDAV.",
+      "folderNotConfirmed": "Không thể xác nhận thư mục mới trong danh sách chính của CloudDrive.",
       "cloudPrefixIsRoot": "Tiền tố đám mây PikPak không được là thư mục gốc tổng của CloudDrive",
       "pathOutsideSource": "Đường dẫn nằm ngoài nguồn PikPak đã khai báo",
       "sampleOutsideRoot": "Mẫu xác thực không thuộc thư mục gốc nội dung PikPak đã khai báo",
       "prefixNotUnique": "Hãy cấu hình tiền tố đường dẫn CloudDrive duy nhất cho thư mục gốc nội dung PikPak này trong Tìm qua thông báo đẩy",
       "webdavResponseTooLarge": "Phản hồi WebDAV vượt giới hạn",
       "webdavNoResponse": "Không có phản hồi mạng từ WebDAV",
-      "webdavTreeTooLarge": "Duyệt thư mục WebDAV vượt giới hạn hoặc tạo vòng lặp",
+      "webdavTreeTooLarge": "Quét các thư mục WebDAV đã đạt đến giới hạn hoặc gặp phải vòng lặp thư mục",
       "webdavTooManyFiles": "Số mục tệp WebDAV vượt giới hạn",
       "targetParentNotDirectory": "Đường dẫn cha của đích không phải thư mục",
       "webdavMkcolFailed": "WebDAV không thể tạo thư mục mẹ: HTTP {{status}}",
@@ -1456,18 +1701,19 @@
       "webdavSourceNotFound": "Không tìm thấy nguồn WebDAV",
       "webdavTargetExists": "Mục tiêu WebDAV đã tồn tại",
       "cloudParentMissing": "Thư mục mẹ chính thức không liệt kê thư mục được yêu cầu",
-      "moveUnconfirmed": "Không thể xác nhận việc di chuyển. Giữ ý định nhận và dừng lại; không có gì được lặp lại hoặc ghi vào cơ sở dữ liệu"
+      "moveUnconfirmed": "Không thể xác nhận liệu các tệp đã được di chuyển hay chưa. Peach đã dừng và lưu bản ghi của lần thử mà không di chuyển lại tệp hoặc cập nhật thư viện"
     },
     "downloads": {
       "infohashInvalid": "infohash của liên kết magnet phải gồm 40 ký tự thập lục phân hoặc 32 ký tự base32",
       "magnetRequired": "Hãy dán liên kết magnet",
       "magnetNotBittorrent": "Liên kết magnet thiếu urn:btih; Peach chỉ nhận magnet BitTorrent",
       "targetIsRoot": "Đích phải là thư mục cụ thể trên ổ đĩa đám mây, không phải thư mục gốc",
-      "addressFormat": "Chỉ nhập lược đồ, máy chủ và cổng cho địa chỉ CloudDrive2, ví dụ http://127.0.0.1:19798",
-      "addressPortInvalidIpv6": "Cổng CloudDrive2 phải là số nguyên từ 1 đến 65535; địa chỉ IPv6 phải nằm trong dấu ngoặc vuông",
-      "addressPortInvalid": "Cổng CloudDrive2 phải là số nguyên từ 1 đến 65535",
+      "addressFormat": "Chỉ nhập lược đồ, máy chủ và cổng cho địa chỉ {{label}}, ví dụ: http://127.0.0.1:19798",
+      "addressPortInvalidIpv6": "Cổng {{label}} phải là số nguyên từ 1 đến 65535; đặt địa chỉ IPv6 trong ngoặc vuông",
+      "addressPortInvalid": "Cổng {{label}} phải là số nguyên từ 1 đến 65535",
       "notPikpakRoot": "{{root}} không phải là gốc PikPak ​​được khai báo; nguồn gốc đã biết: {{known}}",
       "notPikpakRootNoneDeclared": "{{root}} không phải là gốc PikPak ​​được khai báo; tệp cài đặt không có bộ nhớ pikpak",
+      "invalidEditionPreferences": "Chọn các phiên bản riêng biệt theo thứ tự ưu tiên",
       "waitHoursNotNumber": "Hãy nhập giới hạn chờ theo giờ",
       "waitHoursOutOfRange": "Giới hạn chờ phải nằm trong khoảng từ 1 đến {{max}} giờ",
       "writerOnly": "Tải xuống đám mây chỉ khả dụng trên thiết bị được phép sửa cơ sở dữ liệu",
@@ -1489,7 +1735,13 @@
       "notAccepted": "Ổ đĩa đám mây không chấp nhận tác vụ này: nó không bao giờ xuất hiện trong danh sách tải xuống đám mây sau khi gửi và không có tệp nào trong thư mục đích",
       "remoteRemoved": "Tác vụ này đã biến mất khỏi ổ đĩa đám mây: nó không có trong danh sách tải xuống trên đám mây và không có tệp nào trong thư mục đích",
       "targetNotMapped": "Thư mục đích không ánh xạ tới thư mục thư viện. Kiểm tra các thư viện gắn kết và ánh xạ đường dẫn đám mây",
-      "notLanded": "Đã hoàn tất ở phía xa, nhưng {{path}} không bao giờ xuất hiện trong thư mục được gắn"
+      "notLanded": "Đã hoàn tất ở phía xa, nhưng {{path}} không bao giờ xuất hiện trong thư mục được gắn",
+      "localNotAccepted": "Người tải xuống không chấp nhận tác vụ này: nó không bao giờ xuất hiện trong danh sách sau khi gửi",
+      "localRemoved": "Nhiệm vụ đã bị xóa trước khi Peach xác nhận hoàn thành; các tệp còn lại sẽ không được nhập dưới dạng tải xuống hoàn chỉnh",
+      "localTargetInvalid": "Nhập một thư mục cụ thể trong trình tải xuống làm đường dẫn lưu, ví dụ /vol1/media/Peach",
+      "notLocalRoot": "{{root}} không phải là gốc phương tiện cục bộ được khai báo; nguồn gốc đã biết: {{known}}",
+      "notLocalRootNoneDeclared": "{{root}} không phải là gốc phương tiện cục bộ được khai báo; tệp cài đặt không có bộ nhớ cục bộ",
+      "localTargetMismatch": "qBittorrent đã có liên kết magnet này, được lưu tại {{target}}, ngoài root tải xuống hiện tại {{root}}. Trước tiên hãy xóa nó trong qBittorrent, sau đó gửi lại."
     },
     "followStore": {
       "aliasNamesRequired": "Tên chuẩn của người sáng tạo và bí danh nền tảng không được để trống",
@@ -1508,6 +1760,8 @@
       "holdGone": "Nhóm người sáng tạo theo dõi này không còn chờ xác nhận. Hãy làm mới để kiểm tra."
     },
     "onlineTagManagement": {
+      "blockScopeInvalid": "Chọn phạm vi hợp lệ để chặn nội dung",
+      "hiddenInvalid": "Cài đặt hiển thị thẻ không hợp lệ",
       "nameInvalid": "Tên thẻ phải dài từ 1 đến 80 ký tự, không chứa dấu phẩy hoặc ký tự điều khiển",
       "nameTaken": "\"{{name}}\" đã thuộc về thẻ \"{{tag}}\"; thay vào đó hãy sử dụng thẻ Hợp nhất",
       "selectionInvalid": "Hãy chọn thẻ trực tuyến hợp lệ, tối đa 2.000 thẻ mỗi lần",
@@ -1564,7 +1818,7 @@
     "dockerUpdate": {
       "watchtowerMissing": "Chưa tìm thấy Watchtower; hãy khởi động bằng profile watchtower của Docker Compose",
       "unreachable": "Không thể tiếp cận Watchtower ({{error}}); thử lại sau",
-      "tokenMismatch": "Token Watchtower đọc được không khớp với Peach; chạy docker compose restart watchtower trong thư mục chứa compose.yaml rồi thử lại",
+      "tokenMismatch": "Mã thông báo Tháp Canh đã đọc không khớp với Peach; chạy {{command}} trong thư mục chứa compo.yaml, sau đó thử lại",
       "busy": "Watchtower đang chạy một bản cập nhật khác; thử lại sau",
       "httpStatus": "Watchtower đã trả về HTTP {{status}}"
     },
@@ -1580,6 +1834,14 @@
       "noMetadata": "Không có nguồn nào trong chuỗi {{chain}} có metadata cho mã này",
       "chainTimedOut": "Chuỗi nguồn {{chain}} không phản hồi trong vòng {{seconds}} giây"
     },
+    "westernCatalog": {
+      "http": "{{source}} đã trả về HTTP {{status}}",
+      "invalid": "{{source}} không trả về siêu dữ liệu có thể sử dụng được",
+      "invalidKey": "Nhập khóa API hợp lệ",
+      "keyMissing": "Trước tiên hãy định cấu hình khóa API {{source}}",
+      "keyRejected": "{{source}} không chấp nhận khóa API này",
+      "redirect": "Yêu cầu {{source}} được chuyển hướng đến một trang web khác và đã bị dừng"
+    },
     "westernArtwork": {
       "babepediaUrlMismatch": "Chưa lấy được Babepedia: URL hồ sơ không khớp",
       "babepediaHttp": "Không tìm thấy Babepedia: HTTP {{status}}",
@@ -1590,6 +1852,7 @@
     },
     "peachProxy": {
       "modeRequired": "Hãy chọn phương thức kết nối proxy Peach",
+      "websiteModeRequired": "Chọn chế độ kết nối tìm kiếm website Peach",
       "addressInvalid": "Hãy nhập địa chỉ proxy HTTP hoặc SOCKS kèm cổng",
       "conflict": "Cài đặt proxy của các nguồn khác nhau. Hãy chọn proxy Peach trên trang cấu hình trước.",
       "requestFailed": "Yêu cầu bên ngoài không thành công ({{kind}})"
@@ -1600,13 +1863,18 @@
       "alreadyInLibrary": "{{code}} đã có trong thư viện",
       "feedItemMissing": "Không tìm thấy tác phẩm mới này",
       "followItemMissing": "Không tìm thấy mục theo dõi này",
-      "wantMissing": "Không tìm thấy mục muốn xem này"
+      "wantMissing": "Không thể tìm thấy video mong muốn này"
     },
     "mediaProcessingPolicy": {
       "previewStateRequired": "Hãy chọn trạng thái tạo bản xem trước video",
       "accelerationModeRequired": "Hãy chọn chế độ tự động hoặc chỉ dùng phần mềm",
       "choiceRequired": "Hãy chọn phương thức xử lý nội dung",
       "qualityRequired": "Giới hạn chất lượng chỉ chấp nhận {{choices}}"
+    },
+    "backgroundWork": {
+      "invalidPrecompute": "Tính toán nền phải được bật hoặc tắt.",
+      "invalidLoudness": "Các tác vụ nhàn rỗi phải được bật hoặc tắt.",
+      "invalidWindow": "Chọn thời gian bắt đầu và kết thúc khác nhau."
     },
     "retentionSettings": {
       "choiceInvalid": "{{key}} chỉ chấp nhận {{choices}}.",
@@ -1623,7 +1891,7 @@
       "siteMissing": "Thiếu cài đặt cho {{site}}",
       "hostNotText": "Địa chỉ của {{site}} phải là văn bản",
       "hostTooLong": "Giữ địa chỉ cho {{site}} trong phạm vi ký tự {{limit}}",
-      "hostShape": "Đối với {{site}}, chỉ nhập tên miền, như {{example}}"
+      "hostShape": "Chỉ nhập tên miền cho {{site}}, ví dụ {{example}}"
     },
     "gpuLinux": {
       "clientIdMissing": "Trình điều khiển GPU không cung cấp ID máy khách DRM để chống trùng lặp",
@@ -1669,7 +1937,8 @@
       "tooManyIndexers": "Bạn có thể định cấu hình nhiều nhất các bộ chỉ mục {{max}}",
       "indexerNotObject": "Cấu hình trình lập chỉ mục phải là một đối tượng",
       "invalidIndexerKey": "Mã trình lập chỉ mục trống hoặc trùng lặp",
-      "invalidIndexerName": "Tên trình lập chỉ mục phải dài từ 1 đến 80 ký tự",
+      "invalidRetrySource": "Nguồn tìm kiếm này không còn tồn tại",
+      "invalidIndexerName": "Tên người lập chỉ mục có thể chứa tối đa 80 ký tự",
       "invalidApiKey": "Định dạng API key không hợp lệ",
       "invalidSizeRange": "Khoảng dung lượng phải từ 0 đến 1 TiB, với mức tối thiểu không lớn hơn mức tối đa",
       "invalidGoal": "Mục tiêu chất lượng phải là HD, phụ đề tiếng Trung hoặc không che",
@@ -1678,9 +1947,11 @@
       "notTorznab": "Trình lập chỉ mục không trả về XML Torznab",
       "invalidCode": "Hãy nhập mã tác phẩm có thể nhận diện",
       "indexerLimitExceeded": "Số trình lập chỉ mục vượt giới hạn",
-      "noCodeSearch": "Trình lập chỉ mục không khai báo hỗ trợ tìm theo mã tác phẩm"
+      "noCodeSearch": "Trình lập chỉ mục không khai báo hỗ trợ tìm theo mã tác phẩm",
+      "indexersChanged": "Cài đặt bộ chỉ mục đã thay đổi. Hãy làm mới và thử lại."
     },
     "scrapingAccess": {
+      "browserUnavailable": "Việc triển khai này không có trình duyệt thu thập dữ liệu được hỗ trợ. Định cấu hình thông tin xác thực cho các nguồn được hỗ trợ trong Nguồn.",
       "unknownSource": "Nguồn thu thập không xác định",
       "cookieFileFormat": "Tệp Cookie phải có định dạng văn bản Netscape",
       "cookieOneLine": "Hãy dán một dòng tiêu đề yêu cầu Cookie",
@@ -1691,6 +1962,7 @@
       "cookieTooLarge": "Văn bản Cookie vượt quá 256 KiB",
       "noValidCookie": "Không tìm thấy Cookie chưa hết hạn cho nguồn này",
       "redirectNotHttps": "Chuyển hướng khi thu thập phải dùng HTTPS",
+      "redirectOutsideSource": "Yêu cầu nguồn được chuyển hướng đến một trang web khác",
       "tooManyRedirects": "Số lần chuyển hướng khi thu thập vượt giới hạn",
       "accountSuspended": "{{label}} tạm khóa tài khoản do duyệt quá nhanh. Nó tiếp tục {{time}}; tài khoản bị chặn chứ không thoát ra được nên Peach tạm dừng yêu cầu tài khoản đó cho đến lúc đó",
       "geoRestricted": "{{label}} không khả dụng ở khu vực lối ra hiện tại của bạn. Trong proxy của bạn, hãy định tuyến nó qua một lối ra trong khu vực mà nó chấp nhận; các yêu cầu tới nó bị tạm dừng trong {{minutes}} phút",
@@ -1698,21 +1970,21 @@
       "requestBudgetSpent": "Giới hạn yêu cầu lấy của lần chạy này đã được sử dụng hết. Chạy lại để tiếp tục; hình ảnh hiện có được lưu giữ",
       "timeBudgetSpent": "Đã sử dụng hết giới hạn thời gian lấy của lần chạy này. Chạy lại để tiếp tục; hình ảnh hiện có được lưu giữ",
       "downloadBudgetSpent": "Giới hạn tải xuống của lần chạy này đã được sử dụng hết. Chạy lại để tiếp tục; hình ảnh hiện có được lưu giữ",
-      "coolingDown": "Nguồn đang nguội dần. Hãy thử lại sau; hình ảnh hiện có được lưu giữ",
-      "challengeTimedOut": "Việc xác minh con người của nguồn không được thông qua kịp thời nên các yêu cầu đối với nguồn đó bị tạm dừng trong một thời gian. Lần tiếp theo, hãy mở trình duyệt bộ sưu tập từ thanh tác vụ và nhấp vào xác minh; hình ảnh hiện có được lưu giữ",
-      "rateLimited": "Nguồn là các yêu cầu giới hạn tốc độ; thời gian hồi chiêu đã được ghi lại. Hình ảnh hiện có được lưu giữ",
+      "coolingDown": "Peach đã tạm dừng các yêu cầu tới nguồn. Hãy thử lại sau. Hình ảnh hiện có được lưu giữ",
+      "challengeTimedOut": "Đã hết thời gian xác minh. Hình ảnh hiện có được giữ lại. Thử lại sau khi nguồn phục hồi. Để xác minh thủ công chọn Keep a window và chuyển sang trình duyệt Scrap trên máy tính chạy Peach",
+      "rateLimited": "Nguồn đang hạn chế yêu cầu. Hãy thử lại sau. Hình ảnh hiện có được lưu giữ",
       "coolingDownNamed": "{{label}} bị tạm dừng. Hãy thử lại sau khoảng {{minutes}} phút",
       "rateLimitedNamed": "{{label}} là giới hạn tốc độ. Hãy thử lại sau khoảng {{minutes}} phút",
       "refusedNamed": "{{label}} đã từ chối các yêu cầu từ lối thoát hiện tại, rất có thể có quá nhiều yêu cầu hoặc lối thoát bị chặn. Tạm dừng trong khoảng {{minutes}} phút; bạn cũng có thể cấp cho nó một lối thoát khác trong proxy",
       "refusedCookieNamed": "{{label}} từ chối yêu cầu: quá nhiều yêu cầu, lối thoát bị chặn hoặc cookie đã lưu đã hết hạn. Tạm dừng trong khoảng {{minutes}} phút; thử lối thoát khác hoặc dán cookie mới",
       "refused": "Nguồn đã từ chối quyền truy cập nên các yêu cầu đối với nguồn đó sẽ bị tạm dừng trong một thời gian. Hình ảnh hiện có được lưu giữ",
-      "browserModeInvalid": "Chế độ trình duyệt bộ sưu tập phải là một trong {{choices}}"
+      "browserModeInvalid": "Chế độ trình duyệt quét phải là một trong {{choices}}"
     },
     "downloadPostprocess": {
-      "noLandingPath": "Tác vụ tải xuống thiếu đường dẫn lưu trên máy",
-      "noVideoInLanding": "Không tìm thấy video có thể nhận diện trong thư mục đích",
+      "noLandingPath": "Dịch vụ tải xuống không cung cấp vị trí cho các tệp",
+      "noVideoInLanding": "Không có video có thể nhận dạng được trong thư mục tải xuống",
       "mainBoundToOtherCode": "Toàn bộ video đã được liên kết với mã khác: {{code}}",
-      "configMismatchProbe": "Thư viện hiện tại không khớp với cấu hình nội dung; không thể thăm dò nội dung tải xuống",
+      "configMismatchProbe": "Bộ sưu tập hiện tại không khớp với cài đặt lưu trữ nên Peach không thể đọc được thông tin về các tệp đã tải xuống",
       "configMismatchCollect": "Thư viện hiện tại không khớp với cấu hình nội dung; không thể thu thập thông tin tải xuống",
       "collectFailed": "Tìm nạp metadata không thành công",
       "organizeIncomplete": "Sắp xếp tệp chưa hoàn thành: {{reasons}}",
@@ -1726,6 +1998,9 @@
       "invalidRotation": "Góc xoay không hợp lệ",
       "invalidRate": "Tốc độ phát không hợp lệ",
       "invalidCaptionStyle": "Giao diện phụ đề không hợp lệ",
+      "invalidPosition": "Vị trí phát lại không hợp lệ",
+      "invalidOffsets": "Độ lệch thời gian của phụ đề không hợp lệ.",
+      "invalidQuality": "Chất lượng phát lại không hợp lệ.",
       "invalidSelection": "Lựa chọn phụ đề không hợp lệ",
       "invalidVideoKey": "Mã định danh video không hợp lệ",
       "invalidTrack": "Rãnh phụ đề không hợp lệ",
@@ -1744,8 +2019,8 @@
     },
     "updateTasks": {
       "gateBusy": "Cổng nhiệm vụ đang bận rộn. Nó sẽ tự động thử lại.",
-      "stateUnreadable": "Không thể đọc trạng thái bảo vệ tác vụ. Hãy kiểm tra thư mục dữ liệu và thử lại.",
-      "stateInvalid": "Trạng thái bảo vệ nhiệm vụ không hợp lệ. Hãy kiểm tra thư mục dữ liệu và thử lại.",
+      "stateUnreadable": "Không thể đọc tệp bảo vệ tác vụ {{file}} ({{error}}). Thoát Peach, đảm bảo không có trình cài đặt nào đang chạy, sau đó xóa tệp và thử lại.",
+      "stateInvalid": "Tệp bảo vệ tác vụ {{file}} không hợp lệ. Thoát Peach, đảm bảo không có trình cài đặt nào đang chạy, sau đó xóa tệp và thử lại.",
       "preparingInstall": "Bản cập nhật đang được chuẩn bị để cài đặt nên không thể bắt đầu tác vụ mới ngay bây giờ. Đợi quá trình cài đặt kết thúc.",
       "installInProgress": "Một bản cập nhật đang được cài đặt. Đợi nó kết thúc.",
       "reservedBusy": "{{message}}",
@@ -1851,7 +2126,7 @@
     },
     "upgradeRepairs": {
       "invalidReceipt": "Định dạng bản ghi xử lý sau cập nhật không hợp lệ",
-      "noDanglingReceipt": "Không có biên nhận cho việc sửa chữa ứng viên đang treo lủng lẳng",
+      "noDanglingReceipt": "Không có hồ sơ sửa dữ liệu ứng viên bị thiếu liên kết",
       "integrityFailed": "Kiểm tra tính toàn vẹn ledger thất bại khi cập nhật thông tin hiện có",
       "foreignKeyFailed": "Kiểm tra liên kết thất bại khi cập nhật thông tin hiện có",
       "receiptNeedsPrepare": "Cần chuẩn bị lại bản ghi xử lý sau cập nhật. Hãy thử lại.",
@@ -1865,7 +2140,7 @@
       "malformedPathReason": "Đường dẫn video không được nhận dạng ({{reason}}): {{path}}"
     },
     "tunnel": {
-      "standalonePortInvalid": "Cổng Tunnel HTTP của gói độc lập không hợp lệ: {{port}}",
+      "standalonePortInvalid": "Cổng HTTP cục bộ của đường hầm không hợp lệ: {{port}}",
       "lanAddressUnknown": "Không thể xác định địa chỉ LAN của máy chủ kiểm tra nguồn",
       "lanAddressNotIp": "Địa chỉ LAN của Đường hầm kiểm tra nguồn không phải là IP: {{address}}",
       "mdnsMissing": "Máy chủ kiểm tra nguồn chưa được cấu hình tên mDNS",
@@ -1954,10 +2229,10 @@
       "databaseCheckFailed": "Kiểm tra cơ sở dữ liệu thất bại",
       "driveRootNotAllowed": "Hãy chọn hoặc tạo thư mục riêng, không dùng trực tiếp thư mục gốc của ổ đĩa",
       "fileExists": "Vị trí này đã có tệp trùng tên",
-      "folderNotEmpty": "Hãy chọn thư mục trống hoặc tạo thư mục mới",
+      "folderNotEmpty": "Chọn một thư mục trống hoặc tạo một thư mục mới",
       "fullPathRequired": "Hãy nhập đường dẫn đầy đủ",
       "layoutChanged": "Thư mục lưu trữ đã thay đổi trong khi đo. Đo lại.",
-      "localDiskRequired": "Hãy chọn thư mục trên ổ đĩa cục bộ, ví dụ D:\\Peach\\peach-data",
+      "localDiskRequired": "Chọn một thư mục trên đĩa của thiết bị này, ví dụ D:\\Peach\\peach-data",
       "measureFirst": "Hãy thống kê dung lượng sử dụng trước",
       "measureStopped": "Đã dừng đo",
       "migrationCanceled": "Đã hủy di chuyển dữ liệu",
@@ -1993,7 +2268,7 @@
       "revisionConflict": "Nội dung đã thay đổi: bản sửa đổi dự kiến ​​{{expected}}, giá trị hiện tại trong cơ sở dữ liệu {{current}}"
     },
     "coverArtwork": {
-      "userCoverKept": "Video này sử dụng bìa do bạn đặt nên việc thu thập tự động sẽ không thay thế bìa đó"
+      "userCoverKept": "Video này sử dụng bìa do bạn đặt nên tính năng tìm nạp tự động sẽ không thay thế bìa đó"
     },
     "itemCover": {
       "tooLarge": "Hình ảnh quá lớn, tối đa 32 MB",
@@ -2002,8 +2277,19 @@
       "tooSmall": "Hình ảnh quá nhỏ, ít nhất là 200 × 200",
       "nothingToRestore": "Video này không sử dụng bản cover do bạn đặt nên không có gì để khôi phục"
     },
+    "catalogMembership": {
+      "profileDetailsInvalid": "Kiểm tra các giá trị hồ sơ và nhập các liên kết HTTP hoặc HTTPS hoàn chỉnh.",
+      "profileChanged": "Hồ sơ này đã thay đổi. Làm mới nó và mở lại trình chỉnh sửa.",
+      "profileNameUnavailable": "Trước tiên, hãy chọn tên hiện có hoặc thêm bí danh. Một hồ sơ khác có thể đã sử dụng tên đó.",
+      "aliasesInvalid": "Nhập tối đa 20 bí danh, mỗi bí danh không quá 200 ký tự.",
+      "descriptionInvalid": "Nhập mô tả tối đa 2.000 ký tự.",
+      "aliasTaken": "“{{alias}}” là tên của một hồ sơ khác thuộc loại này. Chọn bí danh khác.",
+      "selectionInvalid": "Chọn hồ sơ hợp lệ và video bộ sưu tập. Chọn một studio hoặc loạt phim cùng một lúc.",
+      "videoMissing": "Một số video không còn trong bộ sưu tập. Chọn lại các video.",
+      "planChanged": "Bộ sưu tập hoặc bài tập đã thay đổi. Xem lại bài tập một lần nữa."
+    },
     "itemEdit": {
-      "assetMissing": "Video này không còn trong thư viện",
+      "assetMissing": "Video này không còn trong bộ sưu tập",
       "malformed": "Bản chỉnh sửa đã gửi không đúng định dạng",
       "unknownField": "Không thể chỉnh sửa các trường này: {{fields}}",
       "restoreAndEdit": "Một trường không thể vừa được chỉnh sửa vừa được chuyển lại cho bộ sưu tập tự động: {{fields}}",
@@ -2014,11 +2300,17 @@
       "entityMissing": "Hồ sơ đã chọn không còn tồn tại. Chọn lại",
       "entityNameInvalid": "Tên không được trống hoặc dài hơn 200 ký tự"
     },
+    "applicationPicker": {
+      "busy": "Bộ chọn hệ thống đã mở.",
+      "cannotOpen": "Không thể khởi động bộ chọn ứng dụng hệ thống.",
+      "failed": "Không thể mở bộ chọn ứng dụng.",
+      "unsupportedSystem": "Hệ thống này không hỗ trợ chọn người chơi cục bộ.",
+      "headless": "Việc triển khai này không hỗ trợ chọn trình phát cục bộ."
+    },
     "folderPicker": {
-      "busy": "Một cửa sổ chọn thư mục đã mở",
+      "busy": "Một cửa sổ chọn thư mục đã được mở",
       "cannotOpen": "Không thể mở hộp thoại thư mục hệ thống trên thiết bị này",
-      "failed": "Không mở được hộp thoại chọn thư mục",
-      "noPermission": "Peach trên thiết bị này không có quyền hiển thị hộp thoại",
+      "failed": "Không thể mở hộp thoại thư mục",
       "unsupportedSystem": "Không có hộp thoại thư mục nào có sẵn trên hệ thống này",
       "headless": "Trên máy chủ không có máy tính để bàn, hãy chọn thư mục phương tiện trong trang web."
     },
@@ -2027,8 +2319,9 @@
       "running": "Dọn dẹp. Đợi quá trình chạy này kết thúc."
     },
     "javBrowser": {
-      "channelNotConfigured": "Hãy cấu hình tài khoản ổ đĩa đám mây và thư mục đích trong kênh tải xuống trước",
-      "chooseAction": "Hãy chọn bật, đổi token hoặc tắt",
+      "channelNotConfigured": "Thiết lập kênh tải xuống và thư mục đích trước khi bắt đầu tải xuống",
+      "chooseAction": "Hành động cài đặt trình duyệt không được hỗ trợ",
+      "invalidPairing": "Cặp đôi này đã hết hạn. Kết nối lại trình duyệt này.",
       "codeNotRecognized": "Không nhận diện được mã tác phẩm. Hãy chọn mã đầy đủ trên trang trước khi thêm vào Peach.",
       "codeProductMismatch": "Mã tác phẩm trên trang và mã sản phẩm không khớp. Hãy kiểm tra chi tiết tác phẩm.",
       "codeRequired": "Hãy cung cấp mã tác phẩm JAV cụ thể",
@@ -2050,6 +2343,7 @@
       "tooLarge": "Chi tiết thư viện và sở thích vượt quá 100 MiB; chưa gửi dữ liệu nào"
     },
     "localPlayback": {
+      "invalidCustomPlayer": "Trình phát đã chọn không khả dụng. Chọn một ứng dụng khác.",
       "deploymentUnsupported": "Hãy dùng địa chỉ phát qua mạng hoặc danh sách phát M3U với bản triển khai này",
       "fileUnsupported": "Hãy dùng địa chỉ phát qua mạng hoặc danh sách phát M3U cho tệp này",
       "playerMissing": "Trình phát chưa được cài. Hãy chọn trình phát khác."
@@ -2120,6 +2414,7 @@
       "dataInsideProgram": "Thư mục dữ liệu nằm trong thư mục chương trình nên không thể tự động thay thế được",
       "databaseRestoreCheckFailed": "Kiểm tra khôi phục cơ sở dữ liệu không thành công",
       "databaseUpgradeFailed": "Cập nhật cơ sở dữ liệu không thành công",
+      "diskFull": "Đĩa chứa {{path}} đã đầy. Bản cập nhật đã dừng và quá trình tải xuống chưa hoàn tất của nó đã bị xóa; giải phóng dung lượng rồi cập nhật lại",
       "expandedTooLarge": "Gói cập nhật quá lớn khi giải nén",
       "inAppUnsupported": "Cài đặt này không hỗ trợ cập nhật trong ứng dụng. Tải xuống phiên bản mới từ trang phát hành.",
       "invalidPath": "Gói cập nhật chứa đường dẫn không hợp lệ",
@@ -2127,6 +2422,7 @@
       "invalidUpdateDirectory": "Thư mục cập nhật không hợp lệ",
       "missingChecksum": "{{label}} thiếu thông tin tổng kiểm tra SHA-256",
       "newVersionNotReady": "Phiên bản mới chưa sẵn sàng",
+      "notEnoughSpace": "Đĩa chứa {{path}} có {{free}} trống; tải xuống và chuẩn bị bản cập nhật này cần khoảng {{needed}}. Sau khi bạn giải phóng dung lượng, hãy cập nhật thủ công hoặc để tính năng tự động tải xuống, thử lại ở lần kiểm tra tiếp theo",
       "notReady": "Bản cập nhật vẫn chưa sẵn sàng",
       "notStandalone": "Gói cập nhật không phải là phiên bản Windows độc lập",
       "pathConflict": "Gói cập nhật có đường dẫn trùng lặp hoặc nằm ngoài giới hạn",
@@ -2166,8 +2462,8 @@
       "previewsNeedWriter": "Tạo ảnh xem trước cần kết nối ghi vào thư viện dùng chung",
       "nfoCodeConflict": "Tên tệp xung đột với mã tác phẩm trong NFO. Hãy kiểm tra lại.",
       "notInLibrary": "Các video đã chọn không thuộc về thư viện hiện tại.",
-      "deadlineRetryLater": "Không tìm thấy metadata bên ngoài trong thời gian giới hạn. Bạn có thể thử lại sau",
-      "deadline": "Không tìm thấy metadata bên ngoài trong thời gian giới hạn",
+      "deadlineRetryLater": "Yêu cầu siêu dữ liệu bên ngoài đã hết thời gian chờ. Hãy thử lại sau",
+      "deadline": "Yêu cầu siêu dữ liệu bên ngoài đã hết thời gian chờ",
       "noAmaneSites": "Chuỗi nguồn của mã này không có trang nào được truy vấn qua cầu amane",
       "amaneBridgeFailed": "cầu amane: {{error}}",
       "amaneSitesSaidNo": "Không có trang nào được truy vấn qua cầu amane có mã này",
@@ -2211,7 +2507,7 @@
       "someCoverSourcesUnfetched": "Đã có một tấm che; những nguồn hình ảnh này không trả lời: {{problems}}"
     },
     "followStream": {
-      "coolingDown": "{{provider}} đang hạ nhiệt sau khi giới hạn tốc độ. Hãy thử lại sau {{seconds}} giây.",
+      "coolingDown": "{{provider}} đang giới hạn yêu cầu. Hãy thử lại sau {{seconds}} giây.",
       "recentMiss": "Phương tiện nguồn không được tìm thấy ngay bây giờ. Hãy thử lại sau.",
       "noSuchMedia": "Chỉ số nội dung không tồn tại",
       "badMediaEntry": "Mục nhập phương tiện có định dạng không mong muốn.",
@@ -2280,7 +2576,7 @@
       "yesNo": "Hãy nhập y hoặc n",
       "tooManyAttempts": "Không có câu trả lời hợp lệ cho \"{{prompt}}\" sau khi thử {{attempts}}.",
       "inputEnded": "Đầu vào đã kết thúc.",
-      "mediaDirDuplicate": "Bản sao {{other}} ở trên",
+      "mediaDirDuplicate": "Trùng lặp {{other}}",
       "mediaDirNested": "Đã có trong {{other}}; không cần thêm nó"
     },
     "pushDiscovery": {
@@ -2369,7 +2665,7 @@
       "noCacheDirectory": "CloudDrive không trả về thư mục bộ nhớ đệm. Nhập nó bằng tay."
     },
     "downloadsPikpakBrowser": {
-      "browserMissing": "Không tìm thấy Chrome hoặc Edge trên máy này nên không thể đăng nhập qua trình duyệt. Hãy mở phần bên dưới để đăng nhập bằng tài khoản và mật khẩu.",
+      "browserMissing": "Không tìm thấy Chrome hoặc Edge. Đăng nhập bằng tài khoản và mật khẩu của bạn",
       "proxyWithCredentials": "Đăng nhập vào trình duyệt không hỗ trợ địa chỉ proxy có thông tin xác thực. Chọn proxy hệ thống hoặc proxy trên thiết bị này không cần xác thực"
     },
     "taskResources": {
@@ -2380,7 +2676,7 @@
       "emptyGenre": "Thể loại cần nhập đang trống"
     },
     "mediaProbe": {
-      "strmIsoNotProbed": "Không thăm dò video đối với STRM và ISO"
+      "strmIsoNotProbed": "Peach bỏ qua việc đọc thông tin video từ tệp STRM và ISO."
     },
     "platform": {
       "windowsDirectoryUnavailable": "Không thể lấy được thư mục hệ thống Windows."
@@ -2630,12 +2926,12 @@
       "placeholder": "Nguồn trả về hình ảnh giữ chỗ \"sắp ra mắt\"",
       "officialPlaceholderOnly": "Các URL bìa chính thức chỉ trả về phần giữ chỗ \"sắp ra mắt\": các video chưa phát hành chưa có hình ảnh chính thức và các video cũ hơn rất có thể đã bị gỡ xuống",
       "mibNotJav": "Nguồn bìa JAV không áp dụng cho mã MIB của Hàn Quốc",
-      "noCandidates": "Không có nguồn nào có ứng cử viên",
+      "noCandidates": "Không tìm thấy vỏ bọc có thể sử dụng được",
       "hostsUnreachable": "Không thể kết nối với bất kỳ máy chủ hình ảnh chính thức nào",
-      "deadline": "Đã sử dụng hết thời gian cho bước này",
+      "deadline": "Yêu cầu tới nguồn đã hết thời gian chờ. Hãy thử lại sau",
       "dmmFailed": "DMM: {{error}}",
-      "coolingDown": "Nguồn che phủ đang nguội dần. Hãy thử lại sau; hình ảnh hiện có được lưu giữ",
-      "catalogUnfinished": "Việc tra cứu danh mục chính thức chưa kết thúc nên chưa tìm thấy ứng viên bìa nào",
+      "coolingDown": "Peach đã tạm dừng các yêu cầu tới nguồn bìa. Hãy thử lại sau. Hình ảnh hiện có được lưu giữ",
+      "catalogUnfinished": "Việc tra cứu danh mục chính thức chưa hoàn tất nên Peach không thể xác nhận liệu có bìa sử dụng được hay không",
       "allAnimated": "Tất cả các ứng cử viên chính thức đều là hình ảnh động",
       "downloadsFailed": "Mọi ứng cử viên có thể sử dụng đều không thể tải xuống đầy đủ",
       "sizeChanged": "Kích thước đã thay đổi: nhật ký cho biết {{expectedWidth}}x{{expectedHeight}}, bây giờ là {{width}}x{{height}}",
@@ -2695,7 +2991,7 @@
       "loginRequired": "javdb yêu cầu đăng nhập",
       "identityAmbiguous": "javdb có một số video có mã này. Kiểm tra danh tính nguồn: {{identities}}",
       "detailCodeMismatch": "Mã trên trang chi tiết javdb không khớp với kết quả tìm kiếm",
-      "budgetExceeded": "Không tìm thấy metadata javdb trong giới hạn của lần chạy này"
+      "budgetExceeded": "Việc tra cứu siêu dữ liệu JavDB đã đạt đến giới hạn"
     },
     "onepondo": {
       "unrecognizedCode": "Mã này không ở định dạng {{label}}",
@@ -2709,7 +3005,8 @@
       "conflictingRows": "Wiki có các hàng xung đột với mã chính xác này; xem lại trang gốc",
       "budgetStopped": "Yêu cầu Wiki cho đợt này đã dừng hoặc đạt đến giới hạn",
       "networkFailed": "Yêu cầu mạng wiki không thành công",
-      "httpFailed": "Yêu cầu HTTP wiki không thành công",
+      "httpFailed": "Yêu cầu wiki không thành công (HTTP {{status}})",
+      "requestTimedOut": "Yêu cầu wiki đã hết thời gian",
       "pageTooLarge": "Trang wiki vượt quá giới hạn đọc",
       "redirectUnverified": "Không thể xác minh trang chuyển hướng wiki",
       "botCheckFailed": "Việc kiểm tra bot wiki không được thông qua"
@@ -2731,6 +3028,7 @@
       "bridgeStartFailed": "Không thể khởi động cầu amane: {{error}}",
       "bridgeNotJson": "Cầu amane trả về đầu ra không phải JSON: {{detail}}",
       "bridgeFailed": "Truy vấn cầu amane không thành công (thoát {{exitCode}})",
+      "dateIdentityUnconfirmed": "Không thể xác nhận rằng mã dựa trên ngày {{code}} từ {{label}} khớp với video địa phương. Kiểm tra mã phát hành và nhãn.",
       "productMismatch": "Mặt hàng được {{label}} trả về không phải là {{code}}: content_id={{contentId}}",
       "preparing": "Đang chuẩn bị môi trường amane. Hãy thử lại sau.",
       "installDirUnwritable": "Không thể đọc hoặc ghi thư mục cài đặt amane: {{error}}",
@@ -2745,7 +3043,7 @@
       "selfCheckUnfinished": "Tự kiểm tra môi trường amane chưa hoàn tất. Hãy thử lại trong Nguồn và thông tin xác thực."
     },
     "performerAliasFollowup": {
-      "coolingDown": "Nguồn đang nguội dần",
+      "coolingDown": "Yêu cầu tới nguồn tạm thời bị tạm dừng",
       "requestsUsedUp": "Giới hạn yêu cầu của mặt hàng này đã được sử dụng hết",
       "networkFailed": "Yêu cầu mạng không thành công: {{type}}",
       "rateLimited": "Nguồn là các yêu cầu giới hạn tốc độ (429)",
@@ -2815,7 +3113,7 @@
     },
     "mediaIo": {
       "deadlinePassed": "Báo chí đọc đã quá thời hạn",
-      "readTimedOut": "Việc đọc thư mục phương tiện hoặc các tệp sidecar đã hết thời gian chờ và bị bỏ qua. Bạn có thể thử lại",
+      "readTimedOut": "Việc đọc thư mục phương tiện hoặc các tệp đồng hành đã hết thời gian chờ và bị bỏ qua. Bạn có thể thử lại",
       "readerFailed": "Quá trình đọc phương tiện chưa hoàn tất"
     },
     "webStats": {
@@ -2866,8 +3164,8 @@
       "unusableCandidate": "Các bìa ứng viên không vượt qua quá trình kiểm tra: không tìm thấy hình ảnh, không thể giải mã được hoặc hẹp hơn 700px."
     },
     "webWants": {
-      "scrapeStopped": "Muốn tác vụ metadata dừng lại",
-      "searchStopped": "Muốn ngừng tìm kiếm tài nguyên"
+      "scrapeStopped": "Nhiệm vụ siêu dữ liệu mong muốn đã dừng",
+      "searchStopped": "Tìm kiếm tài nguyên mong muốn đã dừng"
     },
     "webFolders": {
       "rulesChanged": "Các quy tắc thư mục đã thay đổi. Mở lại cài đặt."
@@ -2900,6 +3198,7 @@
       "unreadable": "Không đọc được bản ghi khôi phục tác vụ. Hãy bắt đầu lại tác vụ."
     },
     "nasDirectories": {
+      "invalidOrder": "Sắp xếp thư mục, tìm kiếm hoặc kích thước trang không hợp lệ.",
       "invalidPurpose": "Chọn một thư mục phương tiện hoặc một thư mục dữ liệu.",
       "invalidOffset": "Vị trí trang thư mục không hợp lệ. Đọc lại thư mục.",
       "outsideRoots": "Chỉ có thể duyệt các thư mục phương tiện được gắn. Nhập đường dẫn mới được gắn vào trường thư mục phương tiện.",
@@ -2909,6 +3208,35 @@
     "followBackfill": {
       "credentialMissing": "Trước tiên, hãy thêm thông tin xác thực API quy tắc34.xxx của bạn vào các nguồn được theo dõi.",
       "running": "Lấp đầy. Đợi quá trình chạy này kết thúc."
+    },
+    "downloadsQbittorrent": {
+      "addressMissing": "Nhập địa chỉ qBittorrent trước",
+      "credentialsMissing": "Nhập tên người dùng và mật khẩu qBittorrent trước",
+      "unreachable": "Không thể kết nối với qBittorrent khi {{action}}: {{details}}",
+      "forbidden": "qBittorrent từ chối yêu cầu trong khi {{action}}. Kiểm tra trạng thái đăng nhập",
+      "apiNotFound": "Không tìm thấy API web qBittorrent trong khi {{action}}. Kiểm tra địa chỉ và cổng",
+      "serverError": "qBittorrent trả về HTTP {{status}} trong khi {{action}}",
+      "rejected": "HTTP {{status}} trong khi {{action}}: {{details}}",
+      "badJson": "qBittorrent trả về dữ liệu không thể phân tích được trong khi {{action}}",
+      "loginFailed": "qBittorrent đăng nhập không thành công. Kiểm tra tên người dùng và mật khẩu",
+      "addRejected": "qBittorrent không chấp nhận liên kết magnet này. Kiểm tra tài nguyên hoặc quyền của thư mục tải xuống",
+      "cancelNoInfohash": "Nhiệm vụ này không có infohash nên không thể hủy được",
+      "taskFailed": "qBittorrent báo cáo nhiệm vụ là không thành công ({{state}})"
+    },
+    "downloadRpc": {
+      "rejected": "{{client}} đã từ chối yêu cầu RPC. Kiểm tra xác thực và trạng thái nhiệm vụ.",
+      "unreachable": "Không thể truy cập dịch vụ {{client}} RPC.",
+      "http": "{{client}} RPC trả về HTTP {{status}}.",
+      "cloudAccountChanged": "Không thể xác nhận dịch vụ CloudDrive2 này đang sử dụng tài khoản được liên kết với mã thông báo của dịch vụ đó. Đọc lại cài đặt kết nối.",
+      "detectFailed": "Không thể đọc cấu hình trình tải xuống cục bộ. Nhập cài đặt theo cách thủ công.",
+      "invalidReply": "Phản hồi {{client}} RPC thiếu các trường bắt buộc.",
+      "invalidFiles": "Torrent không có nội dung gốc có thể nhận dạng được.",
+      "incomplete": "Khách hàng báo cáo một tác vụ không thành công hoặc các tệp không đầy đủ.",
+      "noBitTorrent": "Bản dựng aria2 này không hỗ trợ BitTorrent.",
+      "wrongTorrent": "Tác vụ máy khách có hàm băm torrent khác.",
+      "credentials": "Không thể đọc cài đặt kết nối cục bộ cho {{client}}.",
+      "directory": "Chọn hoặc nhập thư mục lưu được người tải xuống sử dụng.",
+      "address": "Nhập địa chỉ {{client}}."
     }
   },
   "jobMessage": {
@@ -2959,15 +3287,15 @@
       "resolveProgressLines": "Tìm kiếm theo nguồn: source {{current}}/{{total}} · {{provider}} (dòng {{line}}/{{lines}})"
     },
     "webJavDiscovery": {
-      "byteBudget": "Ngân sách sử dụng dữ liệu cho vòng này đã được sử dụng hết",
+      "byteBudget": "Lần chạy này đã đạt đến giới hạn sử dụng dữ liệu",
       "cancelled": "Đã hủy đọc metadata",
       "cancelling": "Hủy đọc metadata",
       "complete": "Đã đọc metadata video",
       "reading": "Đọc metadata video",
-      "requestBudget": "Ngân sách yêu cầu cho vòng này đã được sử dụng hết",
+      "requestBudget": "Lần chạy này đã đạt đến giới hạn số lượng yêu cầu",
       "sourceCooldown": "Nguồn tạm thời không có sẵn; đã dừng đọc",
       "stopped": "Đã dừng đọc metadata video",
-      "timeBudget": "Ngân sách thời gian cho vòng này đã được sử dụng hết",
+      "timeBudget": "Lần chạy này đã đạt đến giới hạn thời gian",
       "unfetched": "Chưa lấy được thông tin tác phẩm"
     },
     "webLinks": {
@@ -2980,7 +3308,7 @@
       "cleaningCache": "Dọn dẹp bộ nhớ đệm: Đã xử lý {{checked}} / {{total}}",
       "processingRecords": "Đang xử lý bản ghi không còn hợp lệ",
       "recheckingRecords": "Đang kiểm tra từng bản ghi không còn hợp lệ",
-      "removingEmptyFolders": "Đang xóa thư mục trống",
+      "removingEmptyFolders": "Xóa các thư mục trống",
       "tidyingCache": "Đang sắp xếp thư mục bộ nhớ đệm và tính dung lượng giải phóng"
     },
     "libraryProcessing": {
@@ -3023,7 +3351,7 @@
         "lan": "Thiết bị cùng mạng nội bộ"
       },
       "prompt": {
-        "dataRoot": "Thư mục dữ liệu (chứa cơ sở dữ liệu Peach, bộ nhớ đệm và tệp cài đặt)",
+        "dataRoot": "Thư mục dữ liệu (Cơ sở dữ liệu Peach, bộ đệm và tệp cài đặt)",
         "mediaDir": "Thư mục phương tiện (phải tồn tại; có thể nằm trên ổ đĩa ngoài)",
         "moreMediaDir": "Thêm thư mục media khác (nhấn Enter để bỏ qua)",
         "host": "Ai có thể kết nối: 1 = {{thisDevice}}, 2 = {{lan}}",
@@ -3031,7 +3359,7 @@
         "mdnsName": "Địa chỉ LAN (<name>.local, chỉ được xuất bản khi cho phép truy cập mạng LAN)",
         "scan": "Quét {{target}} ngay bây giờ? "
       },
-      "scanTargetCount": "các thư {{count}} mục này",
+      "scanTargetCount": "những thư mục {{count}} này",
       "retryReport": "{{reason}} (còn lại {{remaining}} lần thử)",
       "requiredMark": " (yêu cầu)",
       "notFilled": "(chưa điền)",
@@ -3059,7 +3387,7 @@
       "ffmpegToolsMissing": "Không tìm thấy {{first}} và {{second}}. Chuyển mã, thông tin phương tiện và hình thu nhỏ cần có công cụ FFmpeg."
     },
     "configuration": {
-      "fileManagedNotice": "Dịch vụ trong bản triển khai này được quản lý bằng tệp cấu hình. Chỉnh sửa tệp bên dưới trên máy chủ.",
+      "fileManagedNotice": "Chỉnh sửa file cấu hình dịch vụ trên thiết bị chạy Peach.",
       "sectionUnavailable": "{{section}}: không tìm thấy",
       "sectionRetry": "Hãy đọc lại dữ liệu. Nếu vẫn lỗi, hãy xuất báo cáo chẩn đoán.",
       "tunnelStoppedUnsaved": "Liên kết từ xa tạm thời đã dừng nhưng không thể ghi tệp cài đặt. Kiểm tra tệp cài đặt trên thiết bị này.",
@@ -3114,9 +3442,9 @@
       "stillOnDisk": "Tệp vẫn còn trên ổ đĩa"
     },
     "webFeeds": {
-      "cooling": "Nguồn đang nguội dần; không được lấy trong vòng này",
-      "deferredRest": "Các nguồn cấp dữ liệu {{count}} khác sẽ được lấy sau thời gian hồi chiêu",
-      "sourceCooling": "{{source}} đang hạ nhiệt; không được lấy trong vòng này"
+      "cooling": "Yêu cầu tới nguồn tạm thời bị tạm dừng. Lần này nó đã bị bỏ qua",
+      "deferredRest": "Các nguồn cấp dữ liệu {{count}} khác sẽ được kiểm tra sau khi yêu cầu tiếp tục",
+      "sourceCooling": "Yêu cầu tới {{source}} tạm thời bị tạm dừng. Lần này nó đã bị bỏ qua"
     },
     "webFollow": {
       "nameContainsEvidence": "Một tên được chuẩn hóa chứa tên kia; xác nhận thủ công",
@@ -3198,13 +3526,15 @@
         "listOffline": "Xem nhiệm vụ và hạn ngạch tải xuống trên đám mây",
         "modifyOffline": "Hủy tác vụ tải xuống đám mây"
       },
+      "publicNeedsToken": "Đã kết nối với CloudDrive2. Nhập mã thông báo API của dịch vụ này để đọc các thư mục đám mây của dịch vụ này.",
+      "publicUnavailable": "Không thể đọc thông tin hệ thống CloudDrive2 từ địa chỉ này.",
       "no115Prefix": "Không có thư mục đích 115 nào được đặt và không có tiền tố nào trong Khám phá đẩy ({{known}}) nằm trên 115. Thêm gốc gắn kết 115 trong CloudDrive2 vào thẻ Khám phá đẩy, sau đó kiểm tra lại hoặc nhập trực tiếp vào thư mục đích",
       "noPrefixes": "Không có thư mục đích 115 nào được đặt và Phát hiện đẩy không có tiền tố đường dẫn đám mây. Trong thẻ Khám phá đẩy, thêm root mount 115 vào CloudDrive2 và thư mục thư viện của nó, sau đó kiểm tra lại hoặc nhập trực tiếp vào thư mục đích",
       "noPikpakRootPrefix": "Không có thư mục thư viện nào được chọn cho thư mục gốc PikPak ​​và tính năng Khám phá đẩy không có tiền tố gốc PikPak ​​để đề xuất một thư mục. Chọn nó trong danh sách hoặc thêm root gắn PikPak ​​vào thẻ Khám phá đẩy",
       "action": {
         "verifyToken": "kiểm tra mã thông báo API",
         "findTarget": "tìm thư mục đích",
-        "refreshLanding": "làm mới thư mục đích",
+        "refreshLanding": "làm mới thư mục tải xuống",
         "readQuota": "kiểm tra hạn ngạch tải xuống trên đám mây",
         "listOffline": "liệt kê các tác vụ tải xuống trên đám mây",
         "createFolder": "tạo thư mục",
@@ -3225,8 +3555,11 @@
       "pikpakSignInUnreadable": "Không thể đọc thông tin đăng nhập PikPak. Đăng nhập lại.",
       "tokenNeedsOffline": "Mã thông báo CloudDrive2 cần có quyền gửi và xem các tác vụ tải xuống trên đám mây.",
       "libraryCapabilityUnavailable": "Không thể nhận hỗ trợ tải xuống qua đám mây cho {{name}}.",
+      "libraryCapabilityCheckFailed": "Kiểm tra tải xuống đám mây không thành công cho {{name}}: {{reason}}",
       "clouddriveCapabilityUnavailable": "Không thể nhận được hỗ trợ tải xuống đám mây CloudDrive2. Kiểm tra kết nối và mã thông báo.",
-      "libraryNotMapped": "{{name}} chưa được liên kết với thư mục đám mây. Kiểm tra các giá treo hoặc cài đặt Khám phá đẩy."
+      "libraryNotMapped": "{{name}} chưa được liên kết với thư mục đám mây. Kiểm tra các giá treo hoặc cài đặt Khám phá đẩy.",
+      "qbittorrentCredentialsUnreadable": "Không thể đọc thông tin đăng nhập qBittorrent. Nhập lại.",
+      "qbittorrentCredentialsMissing": "Tên người dùng và mật khẩu qBittorrent chưa được điền."
     },
     "downloadsPikpakBrowser": {
       "waiting": "Cửa sổ trình duyệt đã mở. Hãy đăng nhập PikPak trong đó.",
@@ -3247,6 +3580,8 @@
       }
     },
     "routesMedia": {
+      "customPlayer": "Trình phát tùy chỉnh…",
+      "choosePlayer": "Chọn một người chơi",
       "defaultPlayer": "Trình phát mặc định của hệ thống",
       "subtitle": {
         "outsideFolder": "Không có trong thư mục của video",
@@ -3306,6 +3641,18 @@
       "accepted": "Đang gỡ cài đặt. Peach sẽ bỏ cuộc. Bạn có thể đóng trang này khi hoàn tất."
     },
     "backgroundIssues": {
+      "mediaCapacity": {
+        "title": "Việc sửa chữa phương tiện bị tạm dừng do dung lượng lưu trữ",
+        "link": "Mở cài đặt sửa chữa"
+      },
+      "mediaMounts": {
+        "title": "Phương tiện truyền thông gắn kết cần được chú ý",
+        "link": "Chẩn đoán hệ thống mở"
+      },
+      "sourceAuth": {
+        "title": "Đăng nhập đã hết hạn hoặc bắt buộc · {{source}}",
+        "link": "Cài đặt nguồn mở"
+      },
       "pushDiscovery": {
         "title": "Không thể tự động thêm các tệp mới tìm thấy",
         "link": "Mở cài đặt đẩy"
@@ -3315,7 +3662,7 @@
         "link": "Mở cài đặt đẩy"
       },
       "downloads": {
-        "title": "Hiện tại không thể điều chỉnh các tác vụ tải xuống đám mây {{count}}",
+        "title": "Không thể cập nhật trạng thái tải xuống đám mây {{count}}",
         "link": "Xem nội dung tải xuống trên đám mây"
       },
       "followSchedule": {
@@ -3331,8 +3678,8 @@
         "link": "Mở cài đặt truy cập công cộng"
       },
       "librarySharing": {
-        "title": "Tải lên chia sẻ thư viện không thành công",
-        "link": "Mở cài đặt tải lên dữ liệu"
+        "title": "Tải lên chia sẻ bộ sưu tập không thành công",
+        "link": "Mở cài đặt đo từ xa tùy chọn"
       },
       "automaticUpdates": {
         "title": "Cập nhật tự động gặp lỗi",
@@ -3454,11 +3801,11 @@
         "codeTitle": "Mã và tiêu đề",
         "codeDefinition": "Mã và chất lượng",
         "codeActors": "Mã và diễn viên",
-        "byStudio": "Tạo thư mục theo hãng phim",
-        "bySeries": "Tạo thư mục theo loạt phim",
-        "byActors": "Tạo thư mục theo diễn viên",
-        "byYear": "Tạo thư mục theo năm phát hành",
-        "studioThenCode": "Tạo thư mục theo mã bên trong hãng phim"
+        "byStudio": "Thư mục trên mỗi nhãn",
+        "bySeries": "Thư mục mỗi loạt",
+        "byActors": "Thư mục cho mỗi người biểu diễn",
+        "byYear": "Thư mục mỗi năm phát hành",
+        "studioThenCode": "Thư mục mã bên trong thư mục nhãn"
       },
       "skip": {
         "offline": "Bộ nhớ chưa được gắn",
@@ -3473,6 +3820,7 @@
         "renameFailed": "Đổi tên không thành công: {{error}}",
         "ledgerRolledBack": "Ghi cơ sở dữ liệu không thành công; tên ban đầu đã được khôi phục: {{error}}",
         "ledgerStuck": "Ghi cơ sở dữ liệu không thành công và không thể khôi phục tên gốc. Sửa thủ công: {{error}}",
+        "moveUnverified": "Không thể xác minh tệp sau khi di chuyển bị gián đoạn. Kiểm tra cả hai đường dẫn trước khi thử lại.",
         "assetGone": "Không còn trong bộ sưu tập; không được tổ chức"
       }
     },
@@ -3494,6 +3842,7 @@
       "internetShortcut": "Lối tắt trang web",
       "pageArchive": "Trang web đã lưu",
       "wholeNamePromo": "Toàn bộ tên là văn bản quảng cáo",
+      "promoCopyCandidate": "Tên và kích thước khớp với tệp đính kèm quảng cáo được liệt kê. Xem lại nội dung.",
       "visualPromotion": "Tín hiệu quảng bá trong khung {{matched}}/{{total}}, diễn đạt trong khung {{claims}}",
       "mostlyPromo": "Văn bản quảng cáo chiếm phần lớn tên",
       "promoNeighbours": "{{count}} thêm tên quảng cáo tương tự trong thư mục này",
@@ -3574,7 +3923,7 @@
       "bodyNames": "Tiêu đề không đặt tên cho nhãn nhưng nội dung trang thì có. Kiểm tra ảnh chụp màn hình theo cách thủ công",
       "noName": "Cả tiêu đề lẫn nội dung đều không đặt tên cho nhãn (tiêu đề: {{title}})",
       "noCandidates": "Không có tên miền ứng cử viên nào có thể được bắt nguồn",
-      "platform": "Nền tảng phân phối không phải là nhãn nên không có trang nhãn để tra cứu. Liên kết được ghi lại trên mỗi nền tảng; chỉ tài khoản có người bán thực sự mới là người sáng tạo (docs/SOURCING.md)",
+      "platform": "Nền tảng phân phối không phải là nhãn nên không có trang nhãn để tra cứu. Liên kết được ghi lại trên mỗi nền tảng; chỉ tài khoản có người bán thực sự mới là người sáng tạo (docs/dev/IDENTITY.md)",
       "unreachable": "Không thể truy cập: {{error}}"
     },
     "webLibraryShortcuts": {
@@ -3840,7 +4189,8 @@
       "cliDescription": "Lưu gói chẩn đoán đã được xử lý lại cho thiết bị này mà không cần khởi động máy chủ Peach"
     },
     "folderPicker": {
-      "prompt": "Chọn một thư mục phương tiện"
+      "history": "Chọn tệp lịch sử trình duyệt",
+      "prompt": "Chọn một thư mục"
     },
     "scan": {
       "summary": "✓ {{location}}: Tệp {{files}} / {{size}} TB / {{seconds}}; Các tệp đồng hành {{sidecars}} chưa được thêm vào; {{gone}} bị loại khỏi danh sách; Phụ đề {{subtitles}} ({{orphans}} mồ côi); Các tệp rác {{junk}} được chuyển vào thùng rác, {{junkReview}} để xem xét; {{conflicts}} nhóm đường dẫn trùng lặp để xem xét",
@@ -3961,7 +4311,7 @@
       "cleanedThenFailed": "Đã làm sạch {{labels}}, giải phóng {{size}}; {{error}}",
       "cleanedInUseThenFailed": "Đã làm sạch {{labels}}, giải phóng {{size}}; Các tệp {{failed}} đang được sử dụng và chưa bị xóa; {{error}}",
       "relocation": {
-        "docker": "Thư mục dữ liệu của vùng chứa là một ổ đĩa trên máy chủ, được đặt bởi các phần gắn kết trong Compose.yaml và không thể thay đổi từ bên trong vùng chứa. Di chuyển nó vào bên trong vùng chứa sẽ làm mất âm lượng và mất nó khi vùng chứa được tạo lại. Thay vào đó hãy làm theo các bước sau trên máy chủ",
+        "docker": "Docker lưu trữ dữ liệu Peach trong ổ đĩa được gắn tại /data. Để di chuyển nó sang đĩa khác, hãy thay đổi giá trị gắn kết trên máy chủ.",
         "unmanaged": "Di chuyển dữ liệu cần ứng dụng khay hệ thống hoặc dịch vụ không giao diện (python -m peach.server) dừng và khởi động lại Peach. Dịch vụ hiện tại được chạy trực tiếp. Hãy dùng một trong hai cách trước khi di chuyển, hoặc dừng Peach, chuyển thư mục dữ liệu thủ công rồi đặt PEACH_DATA_ROOT thành vị trí mới.",
         "outsideRoot": "Một số dữ liệu được đặt bên ngoài thư mục dữ liệu. Thoát khỏi Peach và di chuyển nó bằng tay",
         "linked": "Một số dữ liệu sử dụng liên kết thư mục. Thoát khỏi Peach và di chuyển nó bằng tay"
@@ -4109,7 +4459,7 @@
         "serverError": "Dịch vụ của nguồn không thành công",
         "parseError": "Không thể phân tích metadata",
         "notFound": "Lần tra cứu cuối cùng không tìm thấy gì",
-        "cooling": "Nguồn đang nguội dần",
+        "cooling": "Yêu cầu tới nguồn tạm thời bị tạm dừng",
         "failed": "Không có metadata từ nguồn",
         "parsed": "Metadata được phân tích cú pháp",
         "parsedBefore": "Đã phân tích cú pháp trước đó; phân tích cú pháp gần đây cần kiểm tra lại",
@@ -4120,7 +4470,7 @@
     },
     "settingsFile": {
       "comment": {
-        "header": "Tệp cài đặt Peach. Ưu tiên: biến môi trường> tệp này> mặc định tích hợp. Khởi động lại máy chủ sau khi chỉnh sửa bằng tay.\nTệp này nằm trong thư mục dữ liệu Peach, được đặt bởi PEACH_DATA_ROOT hoặc thư mục dữ liệu đào bên cạnh dự án.\nDocker: tệp này là /data/config.toml. Giữ /data trên một ổ đĩa và giữ ổ đĩa đó khi bạn tạo lại vùng chứa.\nTrong Docker, /media là thư mục media bên trong vùng chứa; Compose gắn kết thư mục máy chủ ở đó.\nHướng dẫn triển khai Docker: https://github.com/peach-mitao/peach/blob/master/docs/DOCKER.md\nTạo bởi: Peach init (Thư mục dữ liệu Peach: {{dataRoot}})",
+        "header": "Tệp cài đặt Peach. Ưu tiên: biến môi trường> tệp này> mặc định tích hợp. Khởi động lại máy chủ sau khi chỉnh sửa bằng tay.\nTệp này nằm trong thư mục dữ liệu Peach, được đặt bởi PEACH_DATA_ROOT hoặc thư mục đào dữ liệu bên cạnh dự án.\nDocker: tệp này là /data/config.toml. Giữ /data trên một ổ đĩa và giữ nguyên ổ đó khi bạn tạo lại vùng chứa.\nTrong Docker, /media là thư mục phương tiện bên trong vùng chứa; Soạn gắn kết thư mục máy chủ ở đó.\nHướng dẫn triển khai Docker: https://github.com/peach-mitao/peach/blob/master/docs/deploy/DOCKER.md\nĐược tạo bởi: Peach init (Thư mục dữ liệu đào: {{dataRoot}})",
         "directories": "Các thư mục con của thư mục dữ liệu Peach, chẳng hạn như cơ sở dữ liệu và nhật ký. Các khóa bị bỏ qua sử dụng một thư mục có cùng tên.\nĐường dẫn tuyệt đối cũng hoạt động. Trong Docker, các thư mục tương đối nằm dưới /data; các thư mục khác cần có mount riêng để giữ dữ liệu.",
         "locations": "Thông thường bạn chỉ nhập các thư mục thực trong thư mục Media trên trang web; Peach luôn cập nhật bảng này và [media.mounts] khi nó lưu.\nCác ghi chú bên dưới là để chỉnh sửa bằng tay. Các video hiện có được tìm thấy thông qua bảng này; một giá trị không khớp làm cho chúng không thể đọc được.\nCác khóa như cục bộ, 115 và pikpak đặt tên cho bộ lưu trữ; giá trị là tiền tố thư mục của đường dẫn video trong cơ sở dữ liệu.\nCơ sở dữ liệu Peach lưu trữ các đường dẫn kiểu Windows trên mọi hệ thống, ví dụ: R:\\media\\a.mp4.\nVì vậy Docker, Linux và macOS cũng sử dụng bảng này; R:\\media không cần tồn tại trên các hệ thống đó.\nVí dụ: bảng này có local = 'R:\\media' và [media.mounts] có local = '/media'.\nPeach biến R:\\media\\a.mp4 từ cơ sở dữ liệu thành /media/a.mp4 trước khi đọc tệp.\nBảng này phải khớp với các đường dẫn trong cơ sở dữ liệu. Khi bạn di chuyển thư mục thực trên Docker, Linux hoặc macOS, hãy giữ bảng này và thay đổi [media.mounts].\nVí dụ về Windows: local = ['D:\\Videos', 'E:\\Movies'] sử dụng trực tiếp các thư mục phương tiện trên thiết bị này.",
         "libraries": "Tiền tố thư mục từ [media.locations] -> tên thư viện hiển thị trên giao diện. Không có mục nhập, tên thư mục sẽ được sử dụng.\nBảng tên và đường dẫn phản ánh cài đặt nhận dạng để đảm bảo tính tương thích; quyền sở hữu thư viện tuân theo thư viện_catalog và storage_roots.",
@@ -4129,7 +4479,7 @@
         "mounts": "Sử dụng các khóa lưu trữ giống như [media.locations]; giá trị là các thư mục mà Peach thực sự đọc các tệp từ đó.\nTrong Docker, sử dụng các đường dẫn bên trong vùng chứa, ví dụ local = '/media'; đặt thư mục máy chủ trong khối soạn thảo.\nLinux và macOS cũng sử dụng đường dẫn tuyệt đối trên thiết bị này, ví dụ /mnt/media hoặc /Volumes/Media.\nKhi một kho lưu trữ có nhiều thư mục, hãy viết các mảng vào cả hai bảng với cùng số lượng và thứ tự các thư mục.\nDocker, Linux và macOS phải cung cấp thư mục thực, nếu không thì không thể đọc được các tệp phương tiện của bộ lưu trữ đó; hồ sơ truyền thông được lưu giữ.\nWindows đọc trực tiếp các thư mục trong [media.locations] và không cần bảng này.",
         "server": "Trong Docker, máy chủ luôn lắng nghe trên 0.0.0.0:8900; Soạn đặt địa chỉ máy chủ và cổng.\nmáy chủ và cổng ở đây áp dụng khi chạy phục vụ đào trực tiếp; Đối số mục nhập Docker được ưu tiên.\nmdns_name phải là duy nhất trên mạng LAN: hai máy có cùng tên lấy nó từ nhau.\nreview_writer_origin là địa chỉ của thiết bị được phép thay đổi cơ sở dữ liệu; các thiết bị chỉ đọc sẽ nhận được các mục để xem xét thông qua nó.\nĐể trống để không hiển thị các mục của thiết bị khác để đánh giá trên thiết bị này.",
         "replication": "Sao chép cơ sở dữ liệu giữa hai máy tính (ADR-0017): chỉ một máy tính có thể thay đổi cơ sở dữ liệu, máy còn lại ở chế độ chỉ đọc.\nViệc triển khai Docker trên một máy và độc lập luôn được bật = false.\nKhi tắt, trình theo dõi đồng bộ hóa không khởi động, SMB không được thăm dò và khay màn hình sẽ ẩn các mục menu cơ sở dữ liệu.\nShared_root là nơi hai máy tính trao đổi bản sao cơ sở dữ liệu; trống sử dụng đồng bộ hóa đào bên cạnh thư mục dữ liệu Peach.\nsmb_* kết nối với thư mục dùng chung của máy tính khác; để trống để không kết nối.",
-        "tunnel": "Đường hầm Cloudflare bị tắt theo mặc định; đặt mật khẩu truy cập trước khi bật.\nVới tệp nhị phân trống, cloudflared được tra cứu trong gói đi kèm, PEACH_CLOUDFLARED, sau đó là PATH.\nmode=\"quick\" là liên kết tạm thời có địa chỉ ngẫu nhiên; \"được đặt tên\" sử dụng đường hầm được đặt tên của riêng bạn, chỉ trong một nguồn\nthanh toán và cần tên máy chủ (tên máy chủ công khai được liên kết trong Cloudflare) và mã thông báo (mã thông báo đường hầm).\nmã thông báo là thông tin xác thực: tệp này là nơi duy nhất nó được lưu giữ. Đừng sao chép nó ở nơi khác hoặc chuyển nó sang Git."
+        "tunnel": "Đường hầm Cloudflare bị tắt theo mặc định; đặt mật khẩu truy cập trước khi bật.\ncloudflared được tra cứu theo thứ tự sau: biến môi trường PEACH_CLOUDFLARED, nhị phân, gói\n được đóng gói, sau đó là PATH. Khi biến được đặt, nhị phân không được đọc.\nmode = \"quick\" là liên kết tạm thời với địa chỉ ngẫu nhiên; \"được đặt tên\" sử dụng đường hầm được đặt tên của riêng bạn, chỉ trong nguồn\ncheckout và cần tên máy chủ (tên máy chủ công khai được liên kết trong Cloudflare) và mã thông báo (mã thông báo đường hầm).\ntoken là thông tin xác thực: tệp này là nơi duy nhất nó được lưu giữ. Đừng sao chép nó ở nơi khác hoặc chuyển nó sang Git."
       }
     },
     "mountReachability": {
@@ -4228,13 +4578,38 @@
         "externalSource": "Nguồn bên ngoài"
       }
     },
+    "javdbBrowserLogin": {
+      "waiting": "Đăng nhập vào JavDB trong cửa sổ trình duyệt. Phiên của bạn sẽ được lưu tự động.",
+      "done": "Đã kết nối với JavDB và lưu phiên đăng nhập.",
+      "cancelled": "Đăng nhập vào JavDB đã bị hủy.",
+      "windowClosed": "Cửa sổ đăng nhập JavDB đã bị đóng.",
+      "timeout": "Quá trình đăng nhập JavDB không hoàn tất trong vòng {{minutes}} phút. Mở một cửa sổ đăng nhập mới.",
+      "failed": "Không thể lưu phiên đăng nhập JavDB. Kết nối lại hoặc nhập cookie theo cách thủ công.",
+      "browserMissing": "Không tìm thấy trình duyệt cục bộ được hỗ trợ. Nhập cookie JavDB theo cách thủ công.",
+      "proxyWithCredentials": "Trình duyệt không thể sử dụng proxy nguồn yêu cầu xác thực. Kiểm tra cài đặt kết nối hoặc nhập cookie JavDB theo cách thủ công."
+    },
+    "sourceBrowserLogin": {
+      "waiting": "Đăng nhập vào cửa sổ trình duyệt. Phiên được lưu sau khi được xác nhận.",
+      "done": "Đã kết nối và lưu phiên đăng nhập.",
+      "cancelled": "Đăng nhập đã bị hủy.",
+      "windowClosed": "Cửa sổ đăng nhập đã đóng.",
+      "timeout": "Không thể xác nhận phiên trong vòng {{minutes}} phút. Mở một cửa sổ đăng nhập mới.",
+      "failed": "Không thể lưu phiên đăng nhập. Kết nối lại hoặc định cấu hình thông tin xác thực theo cách thủ công.",
+      "browserMissing": "Không tìm thấy trình duyệt cục bộ được hỗ trợ. Định cấu hình thông tin xác thực theo cách thủ công.",
+      "proxyWithCredentials": "Trình duyệt không thể sử dụng proxy yêu cầu xác thực. Kiểm tra cài đặt kết nối hoặc định cấu hình thông tin xác thực theo cách thủ công."
+    },
     "sourceChecks": {
+      "sampleMatched": "Mẫu {{code}} đã được truy xuất và khớp.",
+      "sampleMissing": "Không tìm thấy mẫu {{code}}. Kiểm tra xem có sẵn tra cứu cho nguồn này hay không.",
+      "sampleIncomplete": "Không thể xác minh danh tính hoặc tiêu đề của mẫu {{code}}.",
       "mobileBroadbandHint": "Trên băng thông rộng China Mobile, các kết nối trực tiếp tới máy chủ hình ảnh DMM thường bị ngắt sau khi bắt tay; đặt kết nối DMM / FANZA thành proxy Peach.",
       "target": {
         "page": "Trang nguồn",
+        "lookup": "Mẫu tra cứu video",
+        "session": "Phiên đăng nhập",
         "cdn": "CDN hình ảnh"
       },
-      "cooldown": "Nguồn đang nguội dần. Hãy thử lại sau.",
+      "cooldown": "Yêu cầu tới nguồn tạm thời bị tạm dừng. Hãy thử lại sau.",
       "proxy": "Kết nối proxy thất bại. Hãy kiểm tra cấu hình proxy của Peach.",
       "timeout": "Kết nối tới nguồn hết thời gian chờ. Hãy thử lại sau hoặc kiểm tra cách kết nối.",
       "cdnUnreachable": "Không thể kết nối. {{hint}}",
@@ -4243,6 +4618,10 @@
       "rateLimited": "Nguồn đang giới hạn truy cập. Hãy thử lại sau.",
       "notFound": "Không tìm thấy địa chỉ kiểm tra nguồn. Hãy kiểm tra địa chỉ trang.",
       "signIn": "Nguồn yêu cầu đăng nhập hoặc xác minh. Hãy hoàn tất trên trang nguồn rồi thử lại.",
+      "sessionMissing": "Trước tiên hãy lưu cookie JavDB.",
+      "sessionRejected": "JavDB yêu cầu bạn đăng nhập lại. Đăng nhập vào JavDB và cập nhật cookie đã lưu.",
+      "sessionVerified": "Phiên đăng nhập JavDB hợp lệ.",
+      "sessionUnconfirmed": "Không thể xác nhận trạng thái đăng nhập JavDB. Kiểm tra xem hồ sơ của bạn có mở trên JavDB hay không.",
       "reason": "{{reason}}.",
       "unavailable": "Nguồn tạm thời không khả dụng. Hãy thử lại sau.",
       "needsCode": "Trang chính thức của hãng phim được chọn theo mã tác phẩm. Hãy nhập mã tác phẩm trong thư viện để kiểm tra ảnh bìa độ phân giải cao.",
@@ -4253,7 +4632,7 @@
         "ok": "Kết nối được",
         "auth": "Đăng nhập hoặc xác minh",
         "http": "Lỗi HTTP",
-        "cooldown": "Đang chờ hết thời gian tạm nghỉ",
+        "cooldown": "Tạm dừng",
         "network": "Lỗi mạng",
         "skipped": "Chưa kiểm tra"
       }
@@ -4269,7 +4648,7 @@
       }
     },
     "followCheck": {
-      "coolingDown": "{{provider}} đang hạ nhiệt sau khi giới hạn tốc độ. Đang thử lại sau {{seconds}} giây; bỏ qua lần này"
+      "coolingDown": "{{provider}} lần này đã bị bỏ qua vì nó hạn chế số lượng yêu cầu. Hãy thử lại sau {{seconds}} giây."
     },
     "followEvidence": {
       "runLabel": "Xóa ảnh chụp nhanh cũ",
@@ -4321,6 +4700,15 @@
       "incompleteCast": "Trường truyền có các mục không được nhận dạng hoặc không chắc chắn; không tìm thấy toàn bộ dàn diễn viên"
     },
     "resourceSearch": {
+      "requestTimedOut": "Yêu cầu đã hết thời gian",
+      "connectionFailed": "Không thể kết nối",
+      "unauthorized": "Yêu cầu xác thực (HTTP 401)",
+      "accessDenied": "Truy cập bị từ chối (HTTP 403)",
+      "rateLimited": "Quá nhiều yêu cầu (HTTP 429)",
+      "httpFailure": "Yêu cầu không thành công (HTTP {{status}})",
+      "invalidResponse": "Định dạng phản hồi không hợp lệ",
+      "indexerRejected": "Người lập chỉ mục đã trả về một lỗi",
+      "requestFailed": "Yêu cầu không thành công",
       "reject": {
         "code": "mã không khớp",
         "size": "kích thước ngoài phạm vi",
@@ -4329,7 +4717,7 @@
       },
       "rejectedCount": "{{reason}}: {{count}}",
       "allRejected": "Người lập chỉ mục trả về kết quả {{total}} nhưng không có kết quả nào vượt qua bộ lọc: {{counts}}",
-      "noIndexer": "Hãy thêm và bật trình lập chỉ mục trong Cấu hình → Tải xuống trên máy chạy Peach",
+      "noIndexer": "Không có bộ chỉ mục dự phòng nào được bật",
       "busy": "Đang tìm tài nguyên. Hãy thử lại sau.",
       "indexerFailed": "{{indexer}}: yêu cầu không thành công hoặc định dạng phản hồi sai. Kiểm tra bộ chỉ mục",
       "indexerError": "{{indexer}}: {{error}}",
@@ -4346,14 +4734,18 @@
     "magnetChain": {
       "staleReused": "Sử dụng lại kết quả trước đó: {{error}}",
       "sourceFailed": "{{source}}: {{error}}",
-      "sourceUnfetched": "{{source}}: tìm kiếm không đầy đủ",
+      "sourceUnfetched": "{{source}}: Tìm kiếm không thành công",
       "incomplete": "Một số tìm kiếm nguồn không đầy đủ. Hãy thử tìm kiếm lại sau."
     },
     "wantsMagnets": {
-      "linksUnfetched": "Chưa lấy được liên kết tài nguyên. Hãy thử lại sau hoặc kiểm tra kết nối nguồn.",
-      "chainUnfetched": "Chưa lấy được chuỗi thu thập magnet. Hãy thử lại sau hoặc kiểm tra kết nối nguồn."
+      "linksUnfetched": "Tra cứu liên kết tải xuống không thành công. Hãy thử lại sau.",
+      "chainUnfetched": "Tìm kiếm torrent không thành công. Hãy thử lại sau."
     },
     "javBrowser": {
+      "sourceFailures": "{{failures}}",
+      "sourceFailuresWaiting": "{{error}}. Đang chờ thử lại tự động",
+      "searchRetriesExhausted": "Tìm kiếm vẫn không thành công sau khi {{attempts}} thử lại tự động. {{error}}",
+      "noMatchWithSourceFailure": "Không có kết quả từ các nguồn khác. {{error}}. Tìm kiếm sẽ tiếp tục khi nguồn phục hồi",
       "idle": "Có thể được thêm vào bộ sưu tập Peach của bạn",
       "queued": "Đang chờ tìm kiếm liên kết magnet",
       "searching": "Tìm kiếm liên kết magnet",
@@ -4362,18 +4754,18 @@
       "owned": "Mã này đã có trong bộ sưu tập của bạn",
       "failed": "Không thể thêm nó. Bạn có thể thử lại",
       "noMatch": "Không có liên kết magnet để tải xuống tự động. Bạn có thể thử lại",
-      "noMatchSourcesPaused": "Không tìm thấy trên các nguồn khác; {{sources}} hiện không thể truy cập được và sẽ được kiểm tra lại khi khôi phục",
-      "searchFailedWith": "Tìm kiếm tài nguyên không thành công: {{error}}",
+      "noMatchSourcesPaused": "Không có kết quả từ các nguồn khác. Tìm kiếm không thành công trên {{sources}} và sẽ thử lại khi có sẵn",
+      "searchFailedWith": "Tìm kiếm torrent không thành công: {{error}}",
       "noOtherMagnet": "Không có liên kết magnet nào khác có sẵn. Chọn một cách thủ công trong Peach",
       "disabled": "Đã tắt thêm từ trình duyệt",
       "searchUnavailable": "Tìm kiếm torrent hiện không khả dụng. Kiểm tra các nguồn trong Peach, sau đó thử lại",
       "retriesExhausted": "Vẫn chưa hoàn tất sau khi {{attempts}} tự động thử lại. Việc gửi tìm kiếm hoặc tải xuống đám mây không thành công; kiểm tra nguồn và kênh tải xuống trong Peach, sau đó thử lại",
       "submitFailed": "Việc gửi tìm kiếm hoặc tải xuống đám mây không thành công. Kiểm tra nguồn và kênh tải trong Peach rồi thử lại",
       "retryWaiting": "Tạm thời không có. Đang chờ thử lại tự động",
-      "sourcesWaiting": "Không thể truy cập {{sources}}. Đang chờ thử lại tự động",
-      "sourcesUnfetched": "Không thể truy cập {{sources}}",
-      "searchFailedWaiting": "Tìm kiếm tài nguyên không thành công: {{error}}. Đang chờ thử lại tự động",
-      "sourcesExhausted": "Vẫn không thể truy cập {{sources}} sau khi thử lại tự động {{attempts}}. Kiểm tra các nguồn trong Peach, sau đó thử lại"
+      "sourcesWaiting": "Tìm kiếm không thành công trên {{sources}}. Đang chờ thử lại tự động",
+      "sourcesUnfetched": "Tìm kiếm không thành công trên {{sources}}",
+      "searchFailedWaiting": "Tìm kiếm torrent không thành công: {{error}}. Đang chờ thử lại tự động",
+      "sourcesExhausted": "Tìm kiếm vẫn không thành công trên {{sources}} sau khi {{attempts}} thử lại tự động"
     },
     "followCreators": {
       "evidence": {
@@ -4393,6 +4785,7 @@
     "downloadPostprocess": {
       "waiting": "Đang chờ nhận diện và sắp xếp nội dung chính",
       "noTemplate": "Không có mẫu tổ chức nào được định cấu hình",
+      "keepTorrentFiles": "Giữ các tệp đã tải xuống tại chỗ để gieo hạt",
       "noVerifiedRename": "{{location}} chưa có kênh đổi tên được xác minh",
       "nothingToOrganize": "Không có gì để tổ chức",
       "recognizing": "Đang nhận diện nội dung chính",
@@ -4406,6 +4799,22 @@
     "followBackfill": {
       "rule34-details": "Điền thông tin chi tiết về quy tắc34.xxx",
       "rule34video-characters": "Ghi lại quy tắc34ký tự video"
+    },
+    "downloadsQbittorrent": {
+      "addressMissing": "Nhập địa chỉ qBittorrent trước",
+      "credentialsMissing": "Nhập tên người dùng và mật khẩu qBittorrent trước",
+      "savePathMissing": "Nhập đường dẫn lưu qBittorrent trước",
+      "mediaRootMissing": "Trước tiên hãy chọn thư viện gốc phù hợp",
+      "savePathUnavailable": "Không thể lấy đường dẫn lưu mặc định: {{details}}",
+      "action": {
+        "login": "đăng nhập",
+        "readVersion": "đọc phiên bản",
+        "readWebapiVersion": "đọc phiên bản API Web",
+        "readPreferences": "đọc tùy chọn qBittorrent",
+        "readTorrents": "đọc torrent qBittorrent",
+        "addTorrent": "gửi torrent",
+        "deleteTorrent": "hủy torrent"
+      }
     }
   },
   "taste": {
@@ -4479,6 +4888,10 @@
     "refreshWarning": "{{browser}} · {{profile}}: {{reason}}",
     "bookmarkProfile": "{{profile}} · Dấu trang",
     "volume": {
+      "115": {
+        "name": "115 ổ đĩa đám mây",
+        "numbered": "Ổ đĩa đám mây 115 {{index}}"
+      },
       "system": {
         "name": "Ổ đĩa hệ thống",
         "numbered": "Ổ đĩa hệ thống {{index}}"
@@ -4486,10 +4899,6 @@
       "local": {
         "name": "Ổ đĩa phương tiện",
         "numbered": "Ổ đĩa media {{index}}"
-      },
-      "115": {
-        "name": "115 ổ đĩa đám mây",
-        "numbered": "Ổ đĩa đám mây 115 {{index}}"
       },
       "pikpak": {
         "name": "Ổ đĩa đám mây PikPak",
@@ -4520,6 +4929,13 @@
     }
   },
   "tray": {
+    "desktopAlerts": {
+      "startup": "Peach gặp phải một vấn đề khi khởi động. Kiểm tra chẩn đoán khởi động.",
+      "service": "Dịch vụ Peach vẫn chưa khả dụng. Kiểm tra chẩn đoán hệ thống.",
+      "database": "Peach không thể đọc cơ sở dữ liệu thư viện. Kiểm tra chẩn đoán hệ thống.",
+      "mounts": "Một thư mục thư viện vẫn không có sẵn. Kiểm tra gắn kết của bạn.",
+      "capacity": "Giới hạn lưu trữ đã tạm dừng một số quá trình xử lý nền. Kiểm tra cài đặt lưu trữ của bạn."
+    },
     "listSeparator": ", ",
     "clauseSeparator": "; ",
     "menu": {
@@ -4620,7 +5036,7 @@
       "upgradeFailed": "Chạy {{count}} đang chờ di chuyển không thành công; thư mục cơ sở dữ liệu có bản sao lưu trước khi di chuyển: {{output}}",
       "appliedVersions": "Di chuyển được áp dụng {{versions}}, sao lưu trước khi di chuyển {{backup}}",
       "appliedCount": "Đã áp dụng di chuyển {{count}}, sao lưu trước khi di chuyển {{backup}}",
-      "notObtained": "Chưa lấy được",
+      "notObtained": "Chưa rõ",
       "tasksUnreadable": "Khởi động lại bị từ chối: không thể đọc được bảng nhiệm vụ ({{error}}); thêm --force khi không có tác vụ nào đang chạy",
       "tasksBlocking": "Khởi động lại bị từ chối: các tác vụ này không thể tiếp tục sau khi khởi động lại: {{tasks}}; đợi họ hoàn thành hoặc thêm --force",
       "noTaskTable": "Cơ sở dữ liệu chưa có bảng nhiệm vụ để kiểm tra: {{error}}",
@@ -4709,6 +5125,9 @@
     },
     "uninstallFailed": "Không thể bắt đầu gỡ cài đặt: {{error}}",
     "sparkle": {
+      "tasksBusy": "Nhiệm vụ vẫn đang lưu tiến độ. Việc cài đặt đã bị trì hoãn. Hãy thử lại sau.",
+      "untrustedFeed": "Không thể xác minh chữ ký nguồn cấp dữ liệu cập nhật.",
+      "downloadFailed": "Không thể tải xuống hoặc xác minh gói cập nhật.",
       "noMigrationHead": "Thiết bị này không thể di chuyển cơ sở dữ liệu: {{reason}}. Nguồn cập nhật không cung cấp số di chuyển của phiên bản mới; trước tiên hãy cập nhật và đồng bộ hóa trên máy tính chính",
       "needsMigration": "Thiết bị này không thể di chuyển cơ sở dữ liệu: {{reason}}. Cập nhật và đồng bộ hóa trên máy tính chính trước tiên",
       "checkFailed": "Không thể kiểm tra di chuyển cơ sở dữ liệu: {{error}}",
@@ -4759,11 +5178,11 @@
       "question": {
         "dataRoot": {
           "label": "Thư mục dữ liệu",
-          "help": "Peach lưu cơ sở dữ liệu, ảnh bìa, bản xem trước và bộ nhớ đệm tại đây. Thư viện lớn có thể chiếm hàng chục GB. Hãy chọn ổ khác nếu ổ hệ thống ít dung lượng; bạn có thể di chuyển dữ liệu sau trong cài đặt."
+          "help": "Peach lưu giữ cơ sở dữ liệu, bìa, bản xem trước và bộ nhớ đệm tại đây. Một bộ sưu tập lớn có thể mất hàng chục GB. Nếu ổ đĩa hệ thống thiếu dung lượng, hãy chọn một thư mục trên đĩa khác. Bạn cũng có thể di chuyển nó sau trong Cài đặt."
         },
         "mediaDir": {
           "label": "Thư mục nội dung",
-          "help": "Chọn thư mục hiện có chứa video và ảnh. Bạn cũng có thể dùng ổ cứng ngoài."
+          "help": "Chọn một thư mục hiện có chứa video và hình ảnh của bạn. Một ổ đĩa ngoài cũng hoạt động."
         },
         "host": {
           "label": "Ai có thể truy cập Peach"
@@ -4775,11 +5194,12 @@
         "mdnsName": {
           "label": "Địa chỉ mạng nội bộ",
           "help": "Khi cho phép thiết bị cùng mạng nội bộ, các thiết bị khác có thể mở Peach bằng địa chỉ này.",
-          "standaloneHelp": "Các thiết bị khác cần thêm cổng trên khi mở địa chỉ này, ví dụ http://peach.local:8900. ở kết nối đầu tiên, cho phép truy cập trên mạng riêng của Windows."
+          "standaloneHelp": "Bao gồm cổng dịch vụ Peach khi kết nối từ thiết bị khác, ví dụ http://peach.local:8900.",
+          "standaloneWindowsHelp": "Bao gồm cổng dịch vụ Peach khi kết nối từ một thiết bị khác, ví dụ http://peach.local:8900. Nếu Tường lửa Windows nhắc bạn, hãy cho phép Peach trên mạng riêng."
         }
       },
       "posixMediaNote": "Nhập thư mục nội dung mà thiết bị này đọc được. Với Docker, dùng đường dẫn trong container, ví dụ /media.",
-      "cloudHelp": "Trước tiên hãy gắn ổ đĩa đám mây từ CloudDrive2 hoặc OpenList dưới dạng thư mục trên thiết bị này. Để đọc chia sẻ NAS trên Windows, trước tiên hãy ánh xạ nó tới ký tự ổ đĩa, sau đó chọn thư mục phù hợp. Gợi ý cài đặt chỉ áp dụng khi CloudDrive chạy trên thiết bị này. Thao tác với tệp cần có quyền ghi từ công cụ gắn kết và tài khoản ổ đĩa đám mây. Upload, tạo thư mục, đổi tên và di chuyển trên Guanya Cloud cần CloudDrive2 v1.1.0 trở lên; xóa và sao chép chưa được hỗ trợ.",
+      "cloudHelp": "Trước tiên hãy gắn ổ đĩa đám mây từ CloudDrive2 hoặc OpenList làm thư mục trên thiết bị này. Để đọc chia sẻ NAS trên Windows, trước tiên hãy ánh xạ nó tới ký tự ổ đĩa, sau đó chọn thư mục phù hợp. Gợi ý cài đặt chỉ áp dụng khi CloudDrive chạy trên thiết bị này. Thao tác với tệp cần có quyền ghi từ công cụ gắn kết và tài khoản ổ đĩa đám mây. Upload, tạo thư mục, đổi tên và di chuyển trên Guanya Cloud cần CloudDrive2 v1.1.0 trở lên; xóa và sao chép chưa được hỗ trợ.",
       "cloudHelpLink": "Hướng dẫn gắn kết",
       "mountMissing": "{{name}} không được phát hiện."
     },
@@ -4789,6 +5209,62 @@
     },
     "userscriptBridge": {
       "title": "Kết nối userscript đào"
+    }
+  },
+  "helpGuide": {
+    "library": {
+      "excerpt": "Thêm thư mục mà thiết bị chạy Peach có thể đọc trong Cài đặt → Thư viện. Với Docker, hãy sử dụng đường dẫn bên trong vùng chứa. Sau đó mở Quản lý → Công cụ thư viện → Quét và tìm nạp. Sử dụng Đồng bộ hóa tệp mới cho phương tiện mới."
+    },
+    "settings": {
+      "excerpt": "Mở Cài đặt từ Quản lý hoặc từ Tùy chọn. Tìm các thư mục phương tiện trong Thư viện, kết nối nguồn và đăng nhập trong Nguồn cấp dữ liệu cũng như cổng nghe và proxy Peach trong Mạng. Trên máy tính để bàn, thực hiện những thay đổi này trên máy tính chạy Peach."
+    },
+    "playback": {
+      "excerpt": "Kiểm tra xem thiết bị chạy Peach vẫn có thể đọc được file video. Để chuyển mã, hãy xem lại phương pháp và giới hạn chất lượng trong Cài đặt → Thư viện → Phát lại. Nếu chuyển mã phần cứng không thành công, hãy thử chuyển mã phần mềm."
+    },
+    "assistant": {
+      "excerpt": "Xác minh và lưu dịch vụ trong Cài đặt → Kết nối AI, sau đó chọn một kiểu máy trong Trợ lý AI. Câu hỏi văn bản có thể tìm kiếm trợ giúp công cộng trực tiếp. Chọn kiểu máy chấp nhận hình ảnh để gửi ảnh chụp màn hình."
+    },
+    "scraping": {
+      "excerpt": "Tìm tệp trong Tất cả nội dung, sau đó kiểm tra mã được xác định và danh sách sự cố trong Quét & tìm nạp. Sử dụng Tùy chọn đồng bộ hóa khác để điền siêu dữ liệu bị thiếu hoặc bìa riêng biệt với hình ảnh xem trước. Nếu một nguồn báo cáo thời gian chờ, từ chối truy cập hoặc giới hạn tốc độ, hãy kiểm tra kết nối và đăng nhập của nguồn đó trước khi thử lại các mục chưa hoàn thành."
+    },
+    "proxy": {
+      "excerpt": "Trong Cài đặt → Mạng → Proxy đào, chọn proxy hệ thống, kết nối trực tiếp hoặc proxy tùy chỉnh. Kiểm tra quyền truy cập từ thiết bị chạy Peach. Một nguồn có thể ghi đè proxy bằng kết nối trực tiếp. Kiểm tra kết nối của nó và đăng nhập trong Nguồn cấp dữ liệu. Nếu giới hạn tốc độ nguồn yêu cầu, hãy để nó nguội trước khi thử lại các mục chưa hoàn thành."
+    },
+    "install": {
+      "excerpt": "Nhập Peach soạn thảo.yaml vào trình quản lý bộ chứa NAS của bạn, đặt PEACH_MEDIA_ROOT vào thư mục phương tiện và PEACH_BIND thành địa chỉ NAS LAN, sau đó khởi động dự án. Mở cổng 8900 trên NAS trong trình duyệt để hoàn tất thiết lập. Giữ âm lượng /data tách biệt khỏi giá treo /media."
+    },
+    "install_overview": {
+      "excerpt": "- **Windows**: Chọn trình cài đặt x64 hoặc ZIP di động từ Bản phát hành.\n- **macOS**: Chọn Apple Silicon hoặc Intel DMG cho máy Mac của bạn.\n- **NAS và VPS**: Sử dụng Docker Compose."
+    },
+    "install_windows": {
+      "excerpt": "Tải xuống trình cài đặt Windows x64 hoặc ZIP di động từ Bản phát hành và xác minh SHA-256 của nó. Nếu bạn sử dụng ZIP, hãy giải nén toàn bộ thư mục trước khi chạy Peach.exe. Trong lần thiết lập đầu tiên, hãy thêm các thư mục phương tiện của bạn và quét chúng nếu cần."
+    },
+    "install_macos": {
+      "excerpt": "Tải xuống Apple Silicon hoặc Intel DMG cho máy Mac của bạn và xác minh SHA-256 của nó. Mở hình ảnh và kéo Peach vào Ứng dụng. Mở Peach và làm theo thiết lập lần đầu để chọn thư mục dữ liệu và phương tiện của bạn."
+    },
+    "mobile": {
+      "excerpt": "Cho phép truy cập mạng LAN trong Peach. Kết nối điện thoại, máy tính bảng hoặc máy tính của bạn với cùng một mạng, mở địa chỉ hiển thị trong Cài đặt và đặt mật khẩu truy cập nếu phù hợp với thiết lập của bạn. Nếu địa chỉ .local không giải quyết được, hãy thử địa chỉ IP và cổng được hiển thị."
+    },
+    "storage": {
+      "excerpt": "Kiểm tra Cài đặt → Bảo trì → Sử dụng đĩa cho thư mục dữ liệu thực tế. Giữ lại thư mục đó khi nâng cấp và sử dụng hành động di chuyển của Peach khi di chuyển nó. Trong Docker, duy trì khối lượng /data liên tục. Phương tiện gắn kết tại /media là riêng biệt. Để chuyển sang thiết bị mới, hãy giữ lại thư mục dữ liệu đầy đủ, bao gồm cả cơ sở dữ liệu."
+    },
+    "cloud": {
+      "excerpt": "Gắn ổ đĩa đám mây làm thư mục mà Peach có thể đọc, ví dụ như với CloudDrive2, sau đó thêm nó vào Peach làm thư mục phương tiện và chọn Bộ lưu trữ của nó. Peach cũng có thể kết nối với cổ phiếu SMB. Trong Docker, sử dụng đường dẫn bên trong vùng chứa và kiểm tra các yêu cầu của máy chủ đối với việc truyền bá gắn kết CloudDrive2."
+    },
+    "troubleshoot": {
+      "excerpt": "- **Cài đặt hoặc khởi động không thành công.** Kiểm tra xem gói có phù hợp với hệ điều hành và kiến trúc của bạn không và lưu toàn bộ lỗi. Với ZIP di động của Windows, hãy giải nén toàn bộ thư mục Peach trước khi chạy `Peach.exe`. Nếu vùng chứa Docker không khởi động được, hãy kiểm tra nhật ký khởi động của nó.\n- **Một video sẽ không phát.** Xác nhận rằng thiết bị chạy Peach có thể đọc tệp gốc, sau đó so sánh với video đang phát. Nếu cần chuyển mã, hãy kiểm tra FFmpeg và phương pháp chuyển mã trong Thư viện → Phát lại. Hãy thử chuyển mã phần mềm nếu chuyển mã phần cứng không thành công."
+    },
+    "feedback": {
+      "excerpt": "Sử dụng Phản hồi ở góc dưới bên phải để báo cáo sự cố. Bao gồm phiên bản Peach, phương pháp triển khai, các bước tái tạo và lỗi đầy đủ. Xuất báo cáo chẩn đoán nếu cần thêm chi tiết. Biên tập lại mã thông báo, cookie, cơ sở dữ liệu và các liên kết riêng tư đã ký trước khi chia sẻ công khai."
+    },
+    "app_home": {
+      "excerpt": "Nếu thiết lập lần đầu trống, hãy mở lại Peach trên máy tính đang chạy nó và thử thiết lập lại. Lưu mọi thông báo lỗi và ghi lại cách bạn đã cài đặt Peach. Nếu bạn đã mở thiết lập từ một thiết bị khác, trước tiên hãy hoàn tất thiết lập trên máy tính chạy Peach."
+    },
+    "library_home": {
+      "excerpt": "Nếu thanh bên hiển thị nhưng vùng video trống, hãy chuyển sang Tất cả thư viện và xóa bộ lọc. Nếu vẫn thiếu video, hãy kiểm tra thư mục phương tiện và nhập kết quả trong Quản lý → Công cụ thư viện → Quét & tìm nạp. Nếu thanh bên cũng bị thiếu, hãy làm mới một lần và lưu ảnh chụp màn hình hoặc lỗi nếu vẫn còn."
+    },
+    "site_home": {
+      "excerpt": "Nếu Peach.video trống, hãy làm mới một lần và mở cùng một URL trong cửa sổ riêng tư. Nếu chỉ có trang web chính thức không có sẵn, hãy sử dụng kho lưu trữ Peach GitHub để tải xuống và tài liệu. Lưu URL và bất kỳ lỗi trình duyệt nào nếu nó vẫn tồn tại."
     }
   }
 }

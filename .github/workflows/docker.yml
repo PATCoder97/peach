@@ -4,10 +4,10 @@ name: Docker
 # edge 与 latest 始终指向最新发布的版本（ADR-0121）。
 on:
   pull_request:
-    paths: [Dockerfile, .dockerignore, compose.yaml, compose.browser.yaml, 'src/**', 'migrations/**', 'web/**', 'resources/**', pyproject.toml, uv.lock, setup.py, MANIFEST.in, scripts/smoke_docker.py, scripts/smoke_docker_browser.py, .github/workflows/docker.yml]
+    paths: [Dockerfile, .dockerignore, compose.yaml, compose.browser.yaml, 'src/**', 'migrations/**', 'web/**', 'resources/**', pyproject.toml, uv.lock, setup.py, MANIFEST.in, scripts/smoke_docker.py, scripts/smoke_docker_browser.py, scripts/build_untrunc_linux.sh, scripts/untrunc-sources.json, scripts/fetch_untrunc_sources.py, scripts/fetch_ffmpeg_sources.py, .github/workflows/docker.yml]
   push:
     branches: [master]
-    paths: [Dockerfile, .dockerignore, compose.yaml, compose.browser.yaml, 'src/**', 'migrations/**', 'web/**', 'resources/**', pyproject.toml, uv.lock, setup.py, MANIFEST.in, scripts/smoke_docker.py, scripts/smoke_docker_browser.py, .github/workflows/docker.yml]
+    paths: [Dockerfile, .dockerignore, compose.yaml, compose.browser.yaml, 'src/**', 'migrations/**', 'web/**', 'resources/**', pyproject.toml, uv.lock, setup.py, MANIFEST.in, scripts/smoke_docker.py, scripts/smoke_docker_browser.py, scripts/build_untrunc_linux.sh, scripts/untrunc-sources.json, scripts/fetch_untrunc_sources.py, scripts/fetch_ffmpeg_sources.py, .github/workflows/docker.yml]
   workflow_dispatch:
 
 permissions:
@@ -27,13 +27,8 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            target: runtime
           - arch: arm64
             runner: ubuntu-24.04-arm
-            target: runtime
-          - arch: amd64-browser
-            runner: ubuntu-latest
-            target: browser
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -46,19 +41,12 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          target: ${{ matrix.target }}
           load: true
           tags: longmeidao/peach:test
-          cache-from: |
-            type=gha,scope=docker-${{ matrix.arch }}
-            ${{ matrix.target == 'browser' && 'type=gha,scope=docker-amd64' || '' }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
       - name: 验收临时容器
-        if: matrix.target == 'runtime'
         run: python3 scripts/smoke_docker.py longmeidao/peach:test
-      - name: 验收浏览器与会话持久化
-        if: matrix.target == 'browser'
-        run: python3 scripts/smoke_docker.py longmeidao/peach:test --browser
       - name: 导出 NAS 真机验收镜像
         if: github.event_name == 'workflow_dispatch' && matrix.arch == 'amd64'
         run: |

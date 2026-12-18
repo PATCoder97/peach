@@ -4,11 +4,10 @@
 export { attachOverlayScrollbar } from './overlay-scrollbar';
 export { growCollapse, setCollapseOpen, setCollapseRegionOpen, wireCollapse } from './collapse';
 export { closeAnchoredMenu, dismissMenu, presentMenu, scrollMovesAnchor, wireAnchoredMenu } from './anchored-menu';
-export { selectFieldHtml, selectOptionIconHtml, wireSelectField } from './select-field';
 export { MEDIA_SOURCE_ICONS } from './media-source-icons';
 export {
-  badgeHtml, boardTabsHtml, checkboxHtml, collectionHeaderHtml, emptyStateHtml, LOAD_MORE_STATUS, noteHtml,
-  searchInputHtml, spinnerHtml,
+  badgeHtml, boardTabsHtml, collectionHeaderHtml, LOAD_MORE_STATUS, noteHtml,
+  spinnerHtml,
 } from './markup';
 export { activityMotionHtml, activityStatusHtml, type ActivityKind, type ActivitySize } from './activity-motion';
 export { dissolveValue, iconSwapHtml, popBadges, popCount, revealTexts, rollPlaceholder, setIconSwap, swapText } from './motion';
@@ -21,9 +20,6 @@ export {
   afterGlide, cancelGlide, glideEase, moveGlidePane, rubberBand, scrollerHtml, stopAutoScroll, wireAutoScroll, wireHorizontalScroller,
   observeScrollRegions, wireOverlayScrollbars, wireScrollers,
 } from './scroll';
-export {
-  dialSliderHtml, iconSwitchHtml, setActionBusy, wireBusyActions, wireContextCard, wireDialSlider, wireDragReorder,
-  wireIconSwitch,
-} from './controls';
-export { confirmModal, formModal } from './modal';
+export { iconSwitchHtml, setActionBusy, wireBusyActions, wireContextCard } from './controls';
+export { confirmModal, provideConfirmModal, type ConfirmChoice, type ConfirmModalOptions, type ConfirmModalResult } from './modal';
 export { attachHoldToConfirm } from './hold-to-confirm';

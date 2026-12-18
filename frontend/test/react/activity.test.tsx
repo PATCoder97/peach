@@ -10,8 +10,9 @@ import { ActivityPage } from '../../src/react/activity/activity-page';
 import { BACKGROUND_ISSUES_URL, type BackgroundIssue } from '../../src/react/activity/background-issues';
 import { DOWNLOADS_URL } from '../../src/react/activity/downloads-panel';
 import { ErrorExcerpt } from '../../src/react/activity/error-excerpt';
+import { AnimatedNumber } from '../../src/react/components/animated-number';
 import {
-  elapsedText, errorHeadline, followupDetail, hasResultProblems, isRoutine, prefetchTasks, progressLabel, progressText, summaryItems, summaryText, TASKS_URL,
+  elapsedText, errorHeadline, followupDetail, hasResultProblems, isRoutine, prefetchActivity, prefetchTasks, progressLabel, progressText, summaryItems, summaryText, TASKS_URL,
 } from '../../src/react/activity/tasks';
 import type { ActivityData, TaskResourcesPayload, TaskRunPayload } from '../../src/react/activity/tasks';
 import type { DownloadsSnapshot } from '../../src/react/bundle';
@@ -21,7 +22,7 @@ import { buttonNamed, choose, click, mount, mountRoot, pending, settle } from '.
 
 vi.mock('@peach/legacy/ui', async (original) => ({
   ...await original<typeof import('@peach/legacy/ui')>(),
-  confirmModal: (await import('../../src/ui-kit/modal')).confirmModal,
+  confirmModal: (await import('../../src/react/components/confirm-modal')).confirmModal,
 }));
 
 // 客户端是模块级的单例（所有 React 根共用一个），用例之间不清就互相喂数据。
@@ -122,6 +123,18 @@ const controlButton = (name: string, root: ParentNode = document) =>
   root.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
 const confirmTaskCancellation = () => click(document.querySelector('[data-modal-confirm]'));
 
+it('实时读数立即使用新值，只给相同格式中变化的数字加过渡', async () => {
+  const { host, rerender } = await mountRoot(<AnimatedNumber value="12,340 / 20,000" />);
+  const changed = () => [...host.querySelectorAll('[aria-hidden][data-digit]')].map(node => node.getAttribute('data-digit'));
+  expect(changed()).toEqual([]);
+  await rerender(<AnimatedNumber value="12,380 / 20,000" />);
+  expect(host.textContent).toBe('12,380 / 20,000');
+  expect(changed()).toEqual(['4']);
+  await rerender(<AnimatedNumber value="102,380 / 200,000" />);
+  expect(host.textContent).toBe('102,380 / 200,000');
+  expect(changed()).toEqual([]);
+});
+
 it('扫描各阶段已结束且留有问题时显示部分结果状态', async () => {
   serve(payload({ finished: [run({ task_key: 'library-processing', task_label: '扫描与采集',
     status: 'failed', finished_at: '2026-09-11T10:04:00Z',
@@ -191,6 +204,27 @@ it('首屏用 prefetch 落进缓存的那一份画出来，挂载时不再请求
 const issue = (overrides: Partial<BackgroundIssue> = {}): BackgroundIssue => ({
   key: 'tunnel', title: '公网入口连接失败', href: '/settings/network#tunnel', link_label: '打开公网入口设置',
   since: null, noticed_at: '2026-10-22T07:00:00Z', retry: null, retry_available: false, ...overrides,
+});
+
+it('任务列表尚未返回时已并行读取可选区块，主列表失败后仍显示后台问题', async () => {
+  const main = pending<null>();
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === BACKGROUND_ISSUES_URL) return { ok: true, status: 200, json: async () => ({ issues: [issue()] }) };
+    if (url.startsWith(DOWNLOADS_URL)) return { ok: true, status: 200, json: async () => DOWNLOADS_IDLE };
+    await main.answer;
+    return { ok: false, status: 500, json: async () => ({ message: '任务记录读取失败' }) };
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const initial = prefetchActivity(new AbortController().signal).catch(() => {});
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
+    TASKS_URL, BACKGROUND_ISSUES_URL, `${DOWNLOADS_URL}?limit=20&page=1`,
+  ]));
+  await main.release(null);
+  await initial;
+  const host = await mount(page());
+  expect(sections(host)).toEqual(['需要处理']);
+  expect(host.textContent).toContain('读取任务中心失败');
+  expect(host.querySelector('#cloudDownloads')).toBeNull();
 });
 
 it('后台问题排在最前，每项只写是什么、从什么时候起和写明去处的链接，能原地修的另给立即重试', async () => {
@@ -268,8 +302,8 @@ it('资源采样中和未取得分别显示，原因优先说明，不把null填
   }) })] }));
   const metrics = host.querySelector('[data-task-resources="1"]')!;
   expect(metrics.querySelector('[data-task-resource="cpu"]')?.textContent).toBe('CPU 采样中');
-  expect(metrics.querySelector('[data-task-resource="gpu"]')?.textContent).toBe('GPU 未取得');
-  expect(metrics.querySelector('[data-task-resource="network"]')?.textContent).toBe('网络 未取得');
+  expect(metrics.querySelector('[data-task-resource="gpu"]')?.textContent).toBe('GPU 读数不可用');
+  expect(metrics.querySelector('[data-task-resource="network"]')?.textContent).toBe('网络 读数不可用');
   expect(metrics.textContent).not.toContain('0%');
   expect(metrics.textContent).not.toContain('0 B/s');
   expect(metrics.querySelector('[data-task-resource="network"]')?.getAttribute('title')).toMatch(/^挂载盘传输无法准确归属/);
@@ -353,7 +387,7 @@ it('活动任务按服务端给出的动作暂停、继续和取消，并重新�
   ]);
 });
 
-it('主任务和后继使用带准确名称、提示和编辑键的图标控制', async () => {
+it('主任务和后继的操作同时显示图标和可编辑的文字', async () => {
   const child = followup(1, { status: 'running', finished_at: null,
     control: { state: 'paused', actions: ['resume', 'cancel'] } });
   const { host } = await open(payload({ running: [run({ control: { state: 'running', actions: ['pause', 'cancel'] } }), child] }));
@@ -362,11 +396,10 @@ it('主任务和后继使用带准确名称、提示和编辑键的图标控制'
     for (const label of labels) {
       const button = controlButton(label, controls)!;
       expect(button).not.toBeNull();
-      expect(button.textContent).toBe('');
+      expect(button.textContent).toBe(label);
       expect(button.querySelector('svg')).not.toBeNull();
       expect(button.getAttribute('title')).toBe(label);
-      expect(button.getAttribute('data-tooltip-copy-key')).toMatch(/^tasks\.control\.action\./);
-      expect(button.hasAttribute('data-copy-key')).toBe(false);
+      expect(button.querySelector('[data-copy-key]')?.getAttribute('data-copy-key')).toMatch(/^tasks\.control\.action\./);
     }
   }
 });
@@ -381,20 +414,20 @@ it('取消任务先复用确认框，初始聚焦取消，未确认或关闭弹�
   await prefetchTasks(new AbortController().signal);
   const host = await mount(page());
   await click(controlButton('取消', host));
-  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
-  expect(dialog.open).toBe(true);
-  expect(dialog.querySelector('h3')?.textContent).toBe('取消任务「追更检查」');
+  const dialog = document.querySelector<HTMLElement>('[data-confirm-modal]')!;
+  expect(dialog.isConnected).toBe(true);
+  expect(dialog.querySelector('[data-modal-title]')?.textContent).toBe('取消任务「追更检查」');
   expect(dialog.textContent).toContain('已保存的资料和结果会保留');
   expect(dialog.textContent).toContain('取消后不能继续');
   expect(document.activeElement).toBe(dialog.querySelector('[data-modal-cancel]'));
   expect(posts).toEqual([]);
   await click(dialog.querySelector('[data-modal-cancel]'));
-  expect(document.querySelector('dialog')).toBeNull();
+  expect(document.querySelector<HTMLElement>('[data-confirm-modal]')).toBeNull();
   expect(posts).toEqual([]);
   await click(controlButton('取消', host));
   await confirmTaskCancellation();
   await vi.waitFor(() => expect(posts).toEqual([{ action: 'cancel' }]));
-  await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-confirm-modal]')).toBeNull());
 });
 
 it('确认取消的请求忙态阻止重复提交，失败留在弹窗内供重试', async () => {
@@ -411,7 +444,7 @@ it('确认取消的请求忙态阻止重复提交，失败留在弹窗内供重�
   await prefetchTasks(new AbortController().signal);
   const host = await mount(page());
   await click(controlButton('取消', host));
-  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
+  const dialog = document.querySelector<HTMLElement>('[data-confirm-modal]')!;
   const confirm = dialog.querySelector<HTMLButtonElement>('[data-modal-confirm]')!;
   await click(confirm);
   expect(confirm.getAttribute('aria-busy')).toBe('true');
@@ -419,13 +452,13 @@ it('确认取消的请求忙态阻止重复提交，失败留在弹窗内供重�
   await click(confirm);
   await click(dialog.querySelector('[data-modal-cancel]'));
   expect(attempts).toBe(1);
-  expect(dialog.open).toBe(true);
+  expect(dialog.isConnected).toBe(true);
   await answer.release({ ok: false, status: 409, json: async () => ({ message: '任务暂时无法停止' }) });
   await vi.waitFor(() => expect(dialog.querySelector('[data-modal-error]')?.textContent).toContain('任务暂时无法停止'));
-  expect(dialog.open).toBe(true);
+  expect(dialog.isConnected).toBe(true);
   await click(confirm);
   await vi.waitFor(() => expect(attempts).toBe(2));
-  await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-confirm-modal]')).toBeNull());
 });
 
 it('已结束父任务的取消确认明确覆盖全部正在处理和排队的后继', async () => {
@@ -434,8 +467,8 @@ it('已结束父任务的取消确认明确覆盖全部正在处理和排队的�
   const { fetcher, host } = await open(payload({ running: [child], finished: [parent],
     followup_counts: { '1': { pending: 1200 } } }));
   await click(controlButton('取消后续任务', host));
-  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
-  expect(dialog.querySelector('h3')?.textContent).toBe('取消「追更检查」的全部后续任务');
+  const dialog = document.querySelector<HTMLElement>('[data-confirm-modal]')!;
+  expect(dialog.querySelector('[data-modal-title]')?.textContent).toBe('取消「追更检查」的全部后续任务');
   expect(dialog.textContent).toContain('全部后续任务，包括正在处理和排队的项目');
   expect(dialog.querySelector('[data-modal-confirm]')?.textContent).toBe('取消后续任务');
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
@@ -497,6 +530,7 @@ it('取消请求未被接受时，任务自然完成和原卡卸载后仍保留�
   expect(host.querySelector('[data-task-control-feedback]')?.textContent).toContain('这轮任务已经结束');
   expect(host.querySelector('#run-1')?.textContent).toContain('已完成');
   expect(host.querySelector('#run-1')?.textContent).not.toContain('已取消');
+  await click(document.querySelector('[data-confirm-modal] [data-modal-cancel]'));
 });
 
 it('父任务的后继取消后在卡片上直接显示取消状态及数量', async () => {
@@ -550,21 +584,29 @@ it('任务控制请求等待时保持按钮焦点并阻止重复提交', async (
 
 it('任务控制失败保留原状态和原因，可以在原位重试', async () => {
   let attempts = 0;
+  let running = true;
   const current = run({ control: { state: 'running', actions: ['pause', 'cancel'] } });
   stubFetch(async (_input, init) => {
     if (init?.method === 'POST') {
       attempts += 1;
       return { ok: false, status: 409, json: async () => ({ message: '任务已变化，请刷新后重试' }) };
     }
-    return { ok: true, status: 200, json: async () => payload({ running: [current] }) };
+    return { ok: true, status: 200, json: async () => payload(running
+      ? { running: [current] } : { finished: [run({ status: 'succeeded' })] }) };
   });
   await prefetchTasks(new AbortController().signal);
   const host = await mount(page());
   await click(controlButton('暂停', host));
-  await vi.waitFor(() => expect(host.querySelector('[data-task-control-feedback] [role="alert"]')?.textContent).toContain('任务已变化'));
+  const inlineError = () => host.querySelector('[data-task-controls] [role="alert"]');
+  await vi.waitFor(() => expect(inlineError()?.textContent).toContain('任务已变化'));
+  expect(host.querySelector('[data-task-control-feedback]')).toBeNull();
   expect(controlButton('继续', host)).toBeNull();
   await click(controlButton('暂停', host));
   expect(attempts).toBe(2);
+  running = false;
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['tasks'] }) });
+  await vi.waitFor(() => expect(host.querySelector('[data-task-control-feedback] [role="alert"]')?.textContent).toContain('任务已变化'));
+  expect(inlineError()).toBeNull();
 });
 
 it('后继任务使用自身任务号控制，服务端未提供能力的父任务没有控制按钮', async () => {
@@ -739,6 +781,29 @@ it('做完的几批派发并成一张卡，摘要说一共处理了几项、失�
   expect(card.querySelector('[data-followup-key]')?.getAttribute('data-status')).toBe('failed');
 });
 
+it('点摘要里的「其中 M 项失败」展开任务明细，滚过去并把焦点移进明细', async () => {
+  const batch = (id: number, minute: number) => run({
+    id, task_key: 'upgrade-repairs', task_label: '自动修复', trigger: 'scheduled', status: 'succeeded',
+    progress_total: null, finished_at: `2026-10-28T08:${minute}:00Z`, result_summary: { outcome: '已安排 64 项处理' } });
+  const child = (id: number, parent: number, status: string) => followup(parent, {
+    id, task_key: 'upgrade-library', task_label: '资料自动修复', status,
+    result_summary: { outcome: '影片升级补全完成', name: `ABC-${id}` }, followup_key: `upgrade-library:x:${id}` });
+  const { host } = await open(payload({
+    finished: [batch(2, 42), batch(1, 41), child(21, 2, 'failed'), child(11, 1, 'succeeded')],
+    followup_counts: { 1: { succeeded: 64 }, 2: { succeeded: 62, failed: 2 } },
+  }));
+  const card = host.querySelector('[data-task-key=upgrade-repairs]')!;
+  const toggle = card.querySelector('summary')!;
+  const detail = card.querySelector<HTMLElement>('#run-2-followups')!;
+  const scrolled = detail.scrollIntoView = vi.fn();
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  await click(card.querySelector('button[aria-label="其中 2 项失败，展开任务明细查看"]'));
+  await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(detail);
+});
+
 it('派出几十条后继的几批合成一张进行中的卡，进度按计数，正在跑的排最前，排队的不给空的技术详情', async () => {
   const parent = (id: number, finished_at: string) => run({
     id, task_key: 'upgrade-repairs', task_label: '自动修复', trigger: 'scheduled', status: 'succeeded',
@@ -801,7 +866,7 @@ it('处理任务的成功、失败与清理结果都可读', () => {
     .toEqual(['已修复 3', '失败 2', '缺少修复工具 1', '已整理文件 8', '已还原 4',
       '已删除记录 9', '缓存清理失败 2', '已释放空间 1 KB']);
   expect(summaryItems({ result: '高清封面已保存' })).toEqual(['高清封面已保存']);
-  expect(summaryItems({ incomplete: 1 })).toEqual(['资料或封面未取得 1']);
+  expect(summaryItems({ incomplete: 1 })).toEqual(['资料或封面待补齐 1']);
   for (const result_summary of [{ incomplete: 1 }, { source_failed: 2 }, { failed: 3 },
     { missing: 1 }, { cache_blocked_count: 1 }, { warning_count: 1 }]) {
     const task = run({ status: 'succeeded', trigger: 'scheduled', result_summary });
@@ -1014,7 +1079,9 @@ it('最近完成切换每页数量后从第一页读取所选条数', async () =
 
 it('翻页失败保留上一页，重试成功后显示所选页', async () => {
   let failed = true;
+  const calls: string[] = [];
   stubFetch(async (input) => {
+    calls.push(input);
     const current = input.includes('page=2') ? 2 : 1;
     if (current === 2 && failed) return { ok: false, status: 500,
       json: async () => ({ message: '数据库当前只能浏览' }) };
@@ -1028,8 +1095,10 @@ it('翻页失败保留上一页，重试成功后显示所选页', async () => {
   await vi.waitFor(() => expect(host.textContent).toContain('数据库当前只能浏览'));
   expect(shownIds(host)).toEqual([9]);
   failed = false;
-  await click(buttonNamed('下一页', host));
+  await click(buttonNamed('重试', host.querySelector('[role=alert]')!));
   await vi.waitFor(() => expect(shownIds(host)).toEqual([7]));
+  expect(calls.at(-1)).toContain('page=2');
+  expect(host.querySelector('[role=alert]')).toBeNull();
 });
 
 it('时长与摘要的折算各自成立', () => {

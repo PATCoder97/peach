@@ -31,7 +31,8 @@ import {
 import type { CatalogGridProps, MediaCardLayout, MediaCardHelpers, MediaItem, MediaPage } from './types';
 import { VideoWall } from '../video-wall/video-wall';
 import { finiteWallFilters, wallHasCover } from '../video-wall/wall-layout';
-import { wallEmptyHtml } from '../video-wall/wall-empty';
+import { wallEmpty } from '../video-wall/wall-empty';
+import { EmptyStateView } from '../components/empty-state';
 import { LibraryCompletionPrompt, meteredPreviewIds, missingPreviewIds } from '../library-processing/library-completion';
 import { useCatalogView } from './catalog-view';
 import { queryClient } from '../query';
@@ -39,6 +40,7 @@ import { CatalogListPage } from './catalog-list-page';
 import { useCatalogListPosition } from './catalog-list-position';
 import { catalogColumns } from './catalog-table-columns';
 import { t } from '../../i18n';
+import { useRectangleSelection } from '../components/rectangle-selection';
 
 export function CatalogGridPage(props: CatalogGridProps) {
   const view = useCatalogView();
@@ -226,6 +228,10 @@ function GridBody(props: CatalogGridProps & { filterBar?: ReactNode }) {
         helpers={helpers} actions={actions} onOpen={trash ? openResource : open} />
     );
 
+  const rectangle = useRectangleSelection(!result.isPlaceholderData && actions.selectCardRectangle
+    ? (keys, add) => actions.selectCardRectangle?.(keys.map(Number), add) : undefined,
+    { selecting: props.selectMode, cacheGeometry: true,
+      items: ':scope > [data-media-grid] > [data-media-card][data-id]', start: '[data-media-grid]' });
   const content = () => {
     if (wallAvailable && props.wall) return <VideoWall
       key={finiteWall ? 'finite' : 'explore'}
@@ -234,22 +240,22 @@ function GridBody(props: CatalogGridProps & { filterBar?: ReactNode }) {
       loading={result.isPending || (!result.data && result.isFetching)}
       error={!result.data && !result.isPending ? requestErrorMessage(result.error) : ''}
       retry={() => void result.refetch()}
-      emptyHtml={result.data && !wallPool.length ? wallEmptyHtml({
+      empty={result.data && !wallPool.length ? wallEmpty({
         libraryEmpty: !!result.data.pages[0]?.libraryEmpty, matches: total, hasMore: !!result.hasNextPage,
-        catalogEmpty: props.emptyHtml?.({ trash, libraryEmpty: !!result.data.pages[0]?.libraryEmpty }),
-      }) : ''}
+        catalogEmpty: props.empty?.({ trash, libraryEmpty: !!result.data.pages[0]?.libraryEmpty }) ?? undefined,
+      }) : null}
       loadMore={loadNext} actions={actions} helpers={helpers} javImage={layout.javImage} />;
     if (result.isPending) return null;
     if (!result.data) {
       return <RetryNote message={requestErrorMessage(result.error)} onRetry={() => void result.refetch()} />;
     }
     if (!tiles.length) {
-      const html = props.emptyHtml?.({ trash, libraryEmpty: !!result.data.pages[0]?.libraryEmpty }) || '';
-      return <div data-media-empty="" dangerouslySetInnerHTML={{ __html: html }} />;
+      const empty = props.empty?.({ trash, libraryEmpty: !!result.data.pages[0]?.libraryEmpty });
+      return <div data-media-empty="">{empty ? <EmptyStateView content={empty} /> : null}</div>;
     }
     return (
       <>
-        <div data-media-sections="" data-select-mode={props.selectMode ? '' : undefined}>
+        <div data-media-sections="" data-select-mode={props.selectMode ? '' : undefined} {...rectangle}>
           {splitSections(tiles, cuts).map((section) => (
             <Fragment key={section.start}>
               <MediaGrid>{section.tiles.map(card)}</MediaGrid>

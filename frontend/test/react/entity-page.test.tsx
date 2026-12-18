@@ -12,7 +12,7 @@ import { entityOptions, fetchItems, itemsParams, prefetchEntityPage, type Entity
 import { PENDING_REFETCH_MS } from '../../src/react/components/pending-work';
 import { EntityPage } from '../../src/react/entity-page/entity-page-view';
 import { queryClient } from '../../src/react/query';
-import { buttonNamed, click, mountRoot, pending, settle, type } from './render';
+import { buttonNamed, chooseFilter, click, mountRoot, pending, settle, type } from './render';
 
 afterEach(() => { queryClient.clear() });
 notifyManager.setScheduler((notify) => notify());
@@ -71,7 +71,7 @@ function serve(plan: Plan = {}) {
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       writes.push({ url: url.pathname, body });
-      if (url.pathname === '/api/entity-alias') return reply({ added: !body.remove, alias: body.alias });
+      if (url.pathname === '/api/catalog-membership') return reply({ name: body.name });
       if (url.pathname === '/api/entity-batch') return reply({ entity_ids: body.entity_ids, skipped: [],
         mode: body.mode, asset_ids: body.mode === 'trash' ? [1, 2, 3] : [], retained_entity_ids: [],
         purged: body.mode === 'purge' ? 3 : 0, blocked: [], cleanup_pending: [], cache_blocked: [] });
@@ -167,7 +167,7 @@ function shellProps(patch: Partial<EntityPageProps> = {}): EntityPageProps {
     helpers: {
       portraitImg: () => '', wireDrag: vi.fn(), wireScroller: vi.fn(), wireFeedRow: vi.fn(),
       feedRowHtml: (data) => `<div class="feednewrow">${(data?.items || []).map((one) => `<div data-feed-id="${one.id}"></div>`).join('')}</div>`,
-      receipt: vi.fn(), failure: vi.fn(), aliasForm: vi.fn(async () => undefined),
+      receipt: vi.fn(), failure: vi.fn(),
       sourceToolsHtml: () => '', wireSourceTools: vi.fn(), comboItems: () => [],
       sortKeys: vi.fn((sort: string) => [{ key: 'new', label: '入库时间', pressed: sort === 'new', dir: '' as const, ariaLabel: '' }]),
     },
@@ -213,7 +213,7 @@ it('照片未返回时先显示人物身份并保留照片视图，响应后原�
   expect(props.hosts.body.querySelectorAll('[data-photo-cell]')).toHaveLength(2);
 });
 const pressedView = (props: EntityPageProps) =>
-  props.hosts.filter.querySelector('[data-media-view][aria-pressed="true"]')?.getAttribute('data-media-view');
+  props.hosts.filter.querySelector('[data-media-view][aria-checked="true"]')?.getAttribute('data-media-view');
 const readout = (props: EntityPageProps) => props.hosts.filter.querySelector('[data-entity-readout]')?.textContent;
 
 describe('首屏', () => {
@@ -342,7 +342,7 @@ describe('换筛选与视图', () => {
     expect(cards(page.props)).toEqual(['7']);
     // 选了哪几枚由交集条列着，读数只报个数：标签名再列一遍，几枚长标签就能把这一行撑出页面。
     expect(readout(page.props)).toBe('视频 · 1 · 已选 1 个标签');
-    expect(page.props.hosts.filter.querySelector('[data-entity-tag="巨乳"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(page.props.hosts.filter.querySelector('[data-filter-tag="巨乳"]')?.getAttribute('aria-pressed')).toBe('true');
     await push({ filters: {} });
     await settle();
     expect(page.calls('/api/items')).toHaveLength(2);
@@ -403,6 +403,19 @@ describe('换筛选与视图', () => {
     expect(page.host.querySelector('[data-related-performer="河北彩花"]')).not.toBeNull();
   });
 
+  it('片商资料卡上的厂牌计数可点，从作品视图切回名册', async () => {
+    const page = await open({
+      entity: entity({ kind: 'studio', canonical_name: 'S1', labels: [{ k: 'S1 NO.1 STYLE', n: 40 }, { k: 'S1 GIRLS', n: 8 }] }),
+    }, { kind: 'studio', name: 'S1' });
+    await click(page.props.hosts.filter.querySelector('[data-media-view="videos"]'));
+    expect(pressedView(page.props)).toBe('videos');
+    const count = page.host.querySelector('[data-hero-roster]')!;
+    expect(count.getAttribute('aria-label')).toBe('查看旗下 2 个厂牌');
+    await click(count);
+    expect(pressedView(page.props)).toBe('people');
+    expect(readout(page.props)).toBe('厂牌 · 2');
+  });
+
   it('只有一类东西时不出视图键', async () => {
     const page = await open();
     expect(page.props.hosts.filter.querySelector('[data-media-view]')).toBeNull();
@@ -455,6 +468,23 @@ describe('换筛选与视图', () => {
 });
 
 describe('照片墙', () => {
+  it('照片换一批失败时保留当前墙，并能重试获取新一批', async () => {
+    let fail = true;
+    const page = await open({
+      photos: query => query.has('seed') ? (fail ? photos(0, { error: '照片目录读取失败' }) : photos(4)) : photos(3),
+    }, { media: { media: 'photos', set: 0 } });
+    await click(page.props.hosts.filter.querySelector('[data-entity-batch]'));
+    await settle();
+    const body = page.props.hosts.body;
+    expect(body.querySelector('[role="alert"]')?.textContent).toContain('照片目录读取失败');
+    expect(body.querySelectorAll('[data-photo-cell]')).toHaveLength(3);
+    fail = false;
+    await click(body.querySelector('[role="alert"] button'));
+    await settle();
+    expect(body.querySelector('[role="alert"]')).toBeNull();
+    expect(body.querySelectorAll('[data-photo-cell]')).toHaveLength(4);
+  });
+
   it('续页数的是已取回的本地图片，带上回话里的种子；换一批换一粒种子，新墙取到才换上', async () => {
     const page = await open({
       photos: (query) => (query.get('offset') ? photos(2, { has_more: false, seed: 's1' })
@@ -495,7 +525,7 @@ describe('创作者的在线视图', () => {
     await settle();
     expect(page.calls('/api/follow')[0]?.searchParams.get('author')).toBe('name:jul3d');
     expect(page.props.hosts.filter.querySelector('[data-entity-media]:not([data-online-media])')).toBeNull();
-    expect(page.props.hosts.filter.querySelector('[data-online-media] [aria-pressed="true"]')
+    expect(page.props.hosts.filter.querySelector('[data-online-media] [aria-checked="true"]')
       ?.getAttribute('data-media-view')).toBe('images');
     expect(page.props.hosts.body.querySelector('[data-follow-wall]')).not.toBeNull();
     expect(followCards(page.props)).toEqual(['1', '2']);
@@ -518,7 +548,7 @@ describe('创作者的在线视图', () => {
     expect(followCards(page.props)).toEqual(['1', '2']);
     expect(page.props.hosts.body.querySelector('[data-follow-wall]')).toBeNull();
     const routed = vi.mocked(page.props.actions.route).mock.calls.length;
-    await click(page.props.hosts.filter.querySelector('[data-follow-provider="rule34video"]'));
+    await chooseFilter(page.props.hosts.filter.querySelector('[data-table-column-filter="entity-online-source"]'), 'rule34video');
     await settle();
     expect(page.calls('/api/follow').at(-1)?.searchParams.get('provider')).toBe('rule34video');
     expect(followCards(page.props)).toEqual(['3']);
@@ -527,13 +557,13 @@ describe('创作者的在线视图', () => {
 });
 
 describe('写操作', () => {
-  it.each(['profile', 'trash', 'purge'])('名称菜单弹窗提供三个范围，执行 %s 后返回名册', async (mode) => {
+  it.each(['profile', 'trash', 'purge'])('编辑资料中的删除弹窗提供三个范围，执行 %s 后返回名册', async (mode) => {
     const page = await open();
     vi.spyOn(legacyUi, 'confirmModal').mockImplementation((async (options: {
       choices: { key: string; onConfirm: () => Promise<unknown> }[];
     }) => ({ confirmed: true, result: await options.choices.find(choice => choice.key === mode)!.onConfirm() })) as unknown as typeof legacyUi.confirmModal);
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-delete]'));
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-delete]'));
     await settle();
     expect(legacyUi.confirmModal).toHaveBeenCalledWith(expect.objectContaining({
       title: '删除', items: [NAME], danger: true, body: expect.stringContaining('不能撤销'),
@@ -546,86 +576,32 @@ describe('写操作', () => {
     expect(page.props.helpers.receipt).toHaveBeenCalledWith(expect.stringContaining('已删除 1 项档案'));
   });
 
-  it('添加别名：表单在壳，写回在岛；写完资料卡与作品列表一起重取', async () => {
+  it('保存别名和简介发出一次写入，并刷新资料和作品', async () => {
     const page = await open();
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-alias]'));
-    const [mine, write] = vi.mocked(page.props.helpers.aliasForm).mock.calls[0]!;
-    expect(mine).toEqual([]);
     const entityBefore = page.calls('/api/entity').length;
     const itemsBefore = page.calls('/api/items').length;
-    await act(async () => { await write({ alias: 'しのだゆう' }) });
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    const [aliases, description] = [...document.querySelectorAll<HTMLTextAreaElement>('[data-profile-editor] textarea')];
+    await type(aliases, 'しのだゆう');
+    await type(description, '自建档案');
+    await click(document.querySelector('[data-profile-save]'));
     await settle();
-    expect(page.writes).toEqual([{ url: '/api/entity-alias', body: { kind: 'performer', name: NAME, alias: 'しのだゆう' } }]);
-    expect(page.calls('/api/entity')).toHaveLength(entityBefore + 1);
-    expect(page.calls('/api/items')).toHaveLength(itemsBefore + 1);
+    expect(page.writes).toEqual([{ url: '/api/catalog-membership', body: {
+      operation: 'edit-profile', kind: 'performer', id: 7001, name: NAME,
+      expected: { name: NAME, aliases: [], description: '' }, aliases: ['しのだゆう'], description: '自建档案',
+    } }]);
+    expect(page.calls('/api/entity').length).toBeGreaterThan(entityBefore);
+    expect(page.calls('/api/items').length).toBeGreaterThan(itemsBefore);
   });
-
-  it('撞名后合并作品更多的一侧，并把页面直接换到保留档案', async () => {
+  it('从编辑资料合并：搜出另一份，弹层写明保留作品多的那份，确认后合并并打开它', async () => {
     const page = await open();
-    vi.mocked(page.props.helpers.aliasForm).mockResolvedValue({
-      added: false,
-      alias: '有冈みう',
-      conflict: {
-        kind: 'performer', alias: '有冈みう',
-        current: { id: 7001, canonical_name: NAME, works: 2 },
-        other: { id: 7002, canonical_name: '有冈みう', works: 5 },
-      },
-    });
-    vi.spyOn(legacyUi, 'confirmModal').mockImplementation((async (options: {
-      onConfirm: () => Promise<unknown>;
-    }) => ({ confirmed: true, result: await options.onConfirm() })) as unknown as typeof legacyUi.confirmModal);
-
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-alias]'));
-    await settle();
-
-    expect(legacyUi.confirmModal).toHaveBeenCalledWith(expect.objectContaining({
-      title: '合并重复档案',
-      confirmLabel: '合并',
-      body: expect.stringContaining('合并后保留「有冈みう」（5 部作品）'),
-    }));
-    expect(page.writes).toEqual([{
-      url: '/api/entity-merge',
-      body: { kind: 'performer', target_id: 7002, source_id: 7001 },
-    }]);
-    expect(page.props.helpers.receipt).toHaveBeenCalledWith(
-      `已把「${NAME}」合并到「有冈みう」`);
-    expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', '有冈みう', true);
-  });
-
-  it('撞上另一份档案的别名：别名照常添上，再问要不要合并', async () => {
-    const page = await open();
-    vi.mocked(page.props.helpers.aliasForm).mockResolvedValue({
-      added: true,
-      alias: 'ゆう',
-      conflict: {
-        kind: 'performer', alias: 'ゆう', shared: true,
-        current: { id: 7001, canonical_name: NAME, works: 4 },
-        other: { id: 7002, canonical_name: '有冈みう', works: 2 },
-      },
-    });
-    vi.spyOn(legacyUi, 'confirmModal').mockResolvedValue({ confirmed: false });
-
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-alias]'));
-    await settle();
-
-    expect(legacyUi.confirmModal).toHaveBeenCalledWith(expect.objectContaining({
-      body: expect.stringContaining('它也是「有冈みう」的别名。两份如果重复，合并后保留「篠田ゆう」（4 部作品）'),
-    }));
-    expect(page.writes).toEqual([]);
-  });
-
-  it('名字菜单直接合并：搜出另一份，弹层写明保留作品多的那份，确认后合并并打开它', async () => {
-    const page = await open();
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-merge]'));
-    const dialog = document.querySelector<HTMLDialogElement>('dialog[data-entity-merge-dialog]')!;
-    expect(dialog.open).toBe(true);
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-merge]'));
+    const dialog = document.querySelector<HTMLElement>('[data-entity-merge-dialog]')!;
+    expect(dialog.isConnected).toBe(true);
     await type(dialog.querySelector('[data-entity-picker] input') as HTMLInputElement, '有冈');
     await settle();
-    expect([...dialog.querySelectorAll('[data-entity-option]')].map(node => node.textContent)).toEqual(['有冈みう']);
+    expect([...dialog.querySelectorAll('[data-entity-option] > span:last-child')].map(node => node.textContent)).toEqual(['有冈みう']);
     await click(dialog.querySelector('[data-entity-option="7002"]'));
     await settle();
     expect(dialog.querySelector('[data-entity-merge-summary]')?.textContent)
@@ -640,42 +616,16 @@ describe('写操作', () => {
     expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', '有冈みう', true);
   });
 
-  it('名字菜单直接合并：没选另一份就点合并，原因留在弹层里，不发请求', async () => {
+  it('从编辑资料合并：没选另一份就点合并，原因留在弹层里，不发请求', async () => {
     const page = await open();
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-merge]'));
-    const dialog = document.querySelector<HTMLDialogElement>('dialog[data-entity-merge-dialog]')!;
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-merge]'));
+    const dialog = document.querySelector<HTMLElement>('[data-entity-merge-dialog]')!;
     await click(dialog.querySelector('[data-modal-confirm]'));
     await settle();
-    expect(dialog.open).toBe(true);
+    expect(dialog.isConnected).toBe(true);
     expect(dialog.textContent).toContain('先选要合并的另一份档案');
     expect(page.writes).toEqual([]);
-  });
-
-  it('撞名时作品数相同，保留当前页并从另一条档案迁入关系', async () => {
-    const page = await open();
-    vi.mocked(page.props.helpers.aliasForm).mockResolvedValue({
-      added: false,
-      alias: '有冈みう',
-      conflict: {
-        kind: 'performer', alias: '有冈みう',
-        current: { id: 7001, canonical_name: NAME, works: 4 },
-        other: { id: 7002, canonical_name: '有冈みう', works: 4 },
-      },
-    });
-    vi.spyOn(legacyUi, 'confirmModal').mockImplementation((async (options: {
-      onConfirm: () => Promise<unknown>;
-    }) => ({ confirmed: true, result: await options.onConfirm() })) as unknown as typeof legacyUi.confirmModal);
-
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-alias]'));
-    await settle();
-
-    expect(page.writes).toEqual([{
-      url: '/api/entity-merge',
-      body: { kind: 'performer', target_id: 7001, source_id: 7002 },
-    }]);
-    expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', '有冈みう', true);
   });
 
   it('换完头像：资料卡与作品网格都按重取回来的数据重建，图地址换成新版本', async () => {
@@ -697,13 +647,16 @@ describe('写操作', () => {
     expect(portrait()).toBe('/entity-image?v=old');
     expect(cards(page.props)).toEqual(['1', '2', '3']);
     const feedBefore = page.calls('/api/feeds/discoveries').length;
-    await click(document.querySelector(`button[aria-label="更换${NAME}的头像"]`));
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-avatar]'));
     await settle();
     await click(document.querySelector('[data-avatar-choice]'));
     await settle();
     await click(buttonNamed('整张使用'));
     await settle();
     expect(page.writes.map((one) => one.url)).toEqual(['/api/avatar-frame', '/api/avatar-pick']);
+    await click(buttonNamed('关闭'));
+    await settle();
     expect(portrait()).toBe('/entity-image?v=new');
     // 网格把第一页当初值存进自己的状态：只重取不换键，卡片（连同署名里她的脸）停在旧的那一份。
     expect(cards(page.props)).toEqual(['1', '2', '3']);
@@ -715,30 +668,28 @@ describe('写操作', () => {
     expect(page.props.actions.avatarChanged).toHaveBeenCalledOnce();
   });
 
-  it('换统称：先问，写回成功才去新名字那一页；回执的撤销是另一次写回，再回到原名', async () => {
+  it('更改名称在保存成功后打开新名称的档案', async () => {
     const page = await open({ entity: entity({ aliases: ['しのだゆう'] }) });
-    vi.spyOn(legacyUi, 'confirmModal').mockImplementation((async (options: { onConfirm: () => Promise<unknown> }) =>
-      ({ confirmed: true, result: await options.onConfirm() })) as unknown as typeof legacyUi.confirmModal);
-    await click(page.host.querySelector('[data-namepick-toggle]'));
-    await click(document.querySelector('[data-namepick-name="しのだゆう"]'));
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-editor] button[aria-haspopup="listbox"]'));
+    await click([...document.querySelectorAll('[role="option"]')].find(node => node.textContent?.includes('しのだゆう')));
+    expect(page.writes).toEqual([]);
+    await click(document.querySelector('[data-profile-save]'));
     await settle();
-    // 换统称会重写整条实体的扁平投影：写之前让人看见换成什么、旧写法去哪；按钮与回执同一个动词。
-    expect(legacyUi.confirmModal).toHaveBeenCalledWith(expect.objectContaining({
-      title: '更改统一名称', confirmLabel: '更改统一名称',
-      body: `「しのだゆう」将成为显示名称，「${NAME}」留作别名。作品署名、搜索和标签会一并更新。`,
-    }));
-    expect(page.writes[0]).toEqual({ url: '/api/entity-name', body: { kind: 'performer', name: NAME, canonical: 'しのだゆう' } });
+    expect(page.writes[0]).toMatchObject({ url: '/api/catalog-membership', body: {
+      operation: 'edit-profile', id: 7001, name: 'しのだゆう', expected: { name: NAME },
+    } });
     expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', 'しのだゆう');
-    const [message, options] = vi.mocked(page.props.helpers.receipt).mock.calls[0]!;
-    expect(message).toBe('已把统一名称更改为 しのだゆう');
+    const [, options] = vi.mocked(page.props.helpers.receipt).mock.calls[0]!;
     await act(async () => { await options?.undo?.() });
-    expect(page.writes[1]).toEqual({ url: '/api/entity-name', body: { kind: 'performer', name: 'しのだゆう', canonical: NAME } });
+    expect(page.writes[1]).toEqual({ url: '/api/entity-name', body: {
+      kind: 'performer', name: 'しのだゆう', canonical: NAME,
+    } });
     expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', NAME);
   });
-
   it('订阅开关写回成功后记进这一页的资料，失败交壳出失败回执', async () => {
     const page = await open();
-    const toggle = () => page.host.querySelector<HTMLInputElement>('input[data-entity-feed]')!;
+    const toggle = () => page.host.querySelector<HTMLInputElement>('[data-entry-feed] input[role="switch"]')!;
     await click(toggle());
     await settle();
     expect(page.writes[0]).toEqual({ url: '/api/feeds/source', body: { action: 'follow', entity_id: 7001, enabled: true } });
@@ -754,7 +705,7 @@ describe('写操作', () => {
   it('刚订上：等服务端这一轮拉取跑完，再把新作那一行重取一遍；跑着的时候不重取', async () => {
     const page = await open({ checks: ['running', 'idle'] });
     vi.useFakeTimers({ toFake: ['setTimeout'] });
-    await click(page.host.querySelector<HTMLInputElement>('input[data-entity-feed]'));
+    await click(page.host.querySelector<HTMLInputElement>('[data-entry-feed] input[role="switch"]'));
     await settle();
     const step = async () => { await act(async () => { vi.advanceTimersByTime(3000) }); await settle() };
     await step();

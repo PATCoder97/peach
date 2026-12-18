@@ -53,10 +53,11 @@ export function pending<T>() {
 }
 
 /** React 用自己记下的值判断输入有没有变，只派发事件不经过原生 setter 时它会忽略。 */
-export async function type(input: HTMLInputElement | null | undefined, value: string) {
+export async function type(input: HTMLInputElement | HTMLTextAreaElement | null | undefined, value: string) {
   if (!input) throw new Error('输入框没有画出来');
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
@@ -93,6 +94,10 @@ export const submit = (form: Element | null | undefined) => act(async () => {
 export const buttonNamed = (name: string, root: ParentNode = document) =>
   [...root.querySelectorAll('button')].find((button) => button.textContent?.trim() === name) ?? null;
 
+/** 按可见文字找打开着的菜单里的一项（`role="menuitem"`）。 */
+export const menuItemNamed = (name: string, root: ParentNode = document) =>
+  [...root.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((item) => item.textContent?.trim() === name) ?? null;
+
 /** 按可见文字找链接，同样默认从整页找。 */
 export const linkNamed = (name: string, root: ParentNode = document) =>
   [...root.querySelectorAll('a')].find((link) => link.textContent?.trim() === name) ?? null;
@@ -112,6 +117,12 @@ export const switches = (root: ParentNode) => [...root.querySelectorAll<HTMLInpu
 export async function choose(trigger: Element | null | undefined, option: string) {
   await click(trigger);
   await click([...document.querySelectorAll('[role="option"]')].find((node) => node.textContent?.trim() === option));
+}
+
+export async function chooseFilter(trigger: Element | null | undefined, option: string) {
+  await click(trigger);
+  await click([...document.querySelectorAll('[data-filter-option]')]
+    .find(node => node.getAttribute('data-filter-option') === option));
 }
 
 type FetchCall = [string, RequestInit | undefined];

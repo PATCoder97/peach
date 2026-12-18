@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {after,before,describe,it} from 'node:test';
 import type {Browser,Route} from 'playwright-core';
-import {launch,layout,requiredEnv,VIEWPORTS} from './harness.ts';
+import {isolateBrowseSettings,launch,layout,requiredEnv,VIEWPORTS} from './harness.ts';
 
 describe('新作封面显示时机',()=>{
  let browser:Browser;
@@ -140,14 +140,23 @@ describe('新作封面显示时机',()=>{
     assert.equal(await card.locator('.mav img').count(),1);
     assert.equal(await avatar.getAttribute('href'),'/performers/42');
     assert.equal(await avatar.evaluate(el=>getComputedStyle(el).pointerEvents),'auto');
-    const names=await card.locator('.feednewperformers').boundingBox();
+    const credit=card.getByRole('link',{name,exact:true});
+    assert.equal(await credit.getAttribute('href'),await avatar.getAttribute('href'));
+    const names=await credit.boundingBox();
     const date=await card.locator('.feednewdate').boundingBox();
     assert.ok(names&&date&&names.width>=30&&date.y>=names.y+names.height-1,'姓名和完整日期各有可见的一行');
     assert.equal(await page.locator('#feedNew [data-feed-id="2"] .mav .ini').textContent(),'未');
     const geometry=await layout(page);
     assert.ok(geometry.scrollWidth<=geometry.viewportWidth+1);
     await page.screenshot({path:`../build/feed-avatars-${viewport.name}.png`});
-    await avatar.click();
+    await credit.hover();
+    const feedback=await credit.evaluate(link=>({
+     credit:getComputedStyle(link,'::before').backgroundColor,
+     card:getComputedStyle(link.closest('[data-feed-id]')!).boxShadow,
+    }));
+    assert.notEqual(feedback.credit,'rgba(0, 0, 0, 0)');
+    assert.equal(feedback.card,'none');
+    await credit.click();
     await page.waitForURL('**/performers/42');
    }finally{await context.close()}
   });
@@ -218,12 +227,13 @@ describe('新作封面显示时机',()=>{
    try{
     await context.addInitScript(()=>localStorage.setItem('peach.settings.v1',JSON.stringify({detailAutoplay:false,homeLayout:'big',javLayout:'big'})));
     const page=await context.newPage();
+    await isolateBrowseSettings(page, {catalogView:'cards',homeLayout:'big',javLayout:'big'});
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/');
     await page.locator('#grid [data-media-card]').first().waitFor({state:'visible'});
     if(viewport.name==='mobile')await page.locator('#filterBtn').click();
     await page.locator('#settingsBtn').click();
     await page.locator('#settingsPanel').getByRole('tab',{name:'浏览与播放',exact:true}).click();
-    await page.locator('#javSizeSetting label:has(input[value="small"])').click();
+    await page.locator('#javSizeSetting [data-preference-choice="small"]').click();
     const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('peach.settings.v1')||'{}'));
     assert.equal(saved.homeLayout,'small');assert.equal(saved.javLayout,'small');
     await page.locator('#settingsClose').click();

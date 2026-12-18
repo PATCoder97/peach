@@ -1,12 +1,13 @@
 """媒体挂载的周期快照；目录调用在有界的后台线程中执行。
 
-节律和在途去重参考 OpenAver 8cc17e5 的 source_reachability（MIT，见 REUSE）。
+节律和在途去重参考 OpenAver 8cc17e5 的 source_reachability（MIT，见 THIRD_PARTY_NOTICES.md）。
 目录语义使用 platform.root_status；快照不替代播放与扫描的即时访问检查。
 """
 from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
@@ -213,3 +214,9 @@ class MountReachability:
             row["online"] is None for row in rows) else "ok", "sources": rows,
             "warnings": [row["message"] for row in failed],
             "warning_codes": [{"code": row["message_code"], "params": row["message_params"]} for row in failed]}
+
+    def status_counts(self) -> dict[str, int]:
+        """Snapshot root outcomes without serializing paths or user-defined source names."""
+        with self._lock:
+            return dict(Counter(self._states[root.path].state if root.path in self._states else "unmapped"
+                                for root in self.roots))

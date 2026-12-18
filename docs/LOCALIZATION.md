@@ -30,3 +30,5 @@
 正式验证使用当前工作树的 `scripts/test.sh` 或 `scripts/test.ps1`；预览和确认遵循 `UI_PREVIEW.md`。
 
 浏览器 Docker 的构建与持久化见 [浏览器镜像](DOCKER_BROWSER.md)。
+
+Fork 的维护取舍见 [ADR-0193](zh-CN/adr/0193-fork-vietnamese-and-browser-integration.md)。

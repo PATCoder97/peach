@@ -344,6 +344,8 @@ class ErrorReportingTests(unittest.TestCase):
         path = state / 'library-processing.json'
         payload = {'local_metadata': {str(index): r'D:\private\movie.mp4' for index in range(10000)},
                    'job_id': 'task-23', 'status': 'running', 'stage': 'previews', 'checked': 423,
+                   'scan_checkpoints': {'local:D:\\private': {'result': {'timings': {
+                       'directory_read': {'count': 40, 'seconds': 20.0, 'max_seconds': 3.0}}}}},
                    'issue_count': 1, 'issue_preview': [{'asset_id': 23, 'title': 'private-movie',
                        'diagnostics': {'reason': 'timeout', 'stderr': 'token=private-token'}}]}
         path.write_text(json.dumps(payload, indent=2), encoding='utf-8')
@@ -356,6 +358,8 @@ class ErrorReportingTests(unittest.TestCase):
         self.assertEqual((exported['job_id'], exported['status'], exported['stage'], exported['checked']),
                          ('task-23', 'running', 'previews', 423))
         self.assertEqual(exported['issue_preview'][0]['diagnostics']['reason'], 'timeout')
+        self.assertEqual(exported['scan_checkpoints']['local:<path>']['result']['timings']['directory_read'],
+                         {'count': 40, 'seconds': 20.0, 'max_seconds': 3.0})
         self.assertNotIn(b'private-', content)
         entry = next(row for row in report['logs'] if row['name'] == path.name)
         self.assertEqual(entry['status'], 'included')
@@ -647,6 +651,37 @@ class ErrorReportingTests(unittest.TestCase):
         for index in range(20):
             self.assertEqual(client.post(path, json={'message': f'failure {index}'}).status_code, 200)
         self.assertEqual(client.post(path, json={'message': 'another failure'}).status_code, 429)
+
+    def test_slow_playback_records_only_timing_on_the_local_host(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from types import SimpleNamespace
+        from peach import routes_configuration, remote_reporting
+
+        app = FastAPI()
+        app.include_router(routes_configuration.router)
+        app.state.settings = SimpleNamespace(mdns_name='peach', token='', access_path=self.root / 'access.json')
+        client = TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1234))
+        path = '/api/diagnostics/client-error'
+        with mock.patch.object(remote_reporting, 'capture') as capture:
+            reply = client.post(path, json={'kind': 'performance', 'message': 'playback-start', 'page': '/private',
+                'timing': {'elapsed_ms': 5100, 'ttfb_ms': 3000, 'asset_id': 7, 'pending': True, 'url': 'private-url'}})
+            wrong = client.post(path, json={'kind': 'performance', 'message': 'unknown',
+                                           'timing': {'elapsed_ms': 5000}})
+        self.assertEqual((reply.status_code, wrong.status_code), (200, 400))
+        capture.assert_not_called()
+        row, = self.records()
+        self.assertEqual((row['stage'], row['phase'], row['elapsed_ms'], row['ttfb_ms'], row['pending']),
+                         ('browser-performance', 'playback-start', 5100, 3000, True))
+        self.assertNotIn('private', str(row))
+        sample = {'kind': 'performance', 'message': 'page-load', 'timing': {'elapsed_ms': 3000}}
+        with mock.patch.object(remote_reporting, 'capture') as capture:
+            replies = [client.post(path, json=sample) for _ in range(22)]
+            self.assertTrue(all(reply.status_code == 200 for reply in replies))
+            self.assertEqual(sum(reply.json()['recorded'] for reply in replies), 19)
+            capture.assert_not_called()
+            self.assertEqual(client.post(path, json={'message': 'Still record a browser error'}).status_code, 200)
+            capture.assert_called_once()
 
     def test_uncaught_import_and_thread_failures_are_saved_without_a_console(self):
         result = self.probe("import sys, threading; from peach import error_reporting as e; "

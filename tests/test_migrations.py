@@ -1,12 +1,15 @@
 import json
+import os
+import socket
 import sqlite3
 import shutil
 import tempfile
 import unittest
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-from peach.migrations import plan, upgrade
+from peach.migrations import plan, readonly_uri, sqlite_uri, upgrade
+from peach.repository import LedgerDatabase
 
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
@@ -26,7 +29,7 @@ class MigrationTests(unittest.TestCase):
             connection.executemany("INSERT INTO ledger_upgrade_item(rule,asset_id,state,updated_at) "
                                    "VALUES('media:test',?,'done','now')", [(1,), (999,)])
             before = connection.execute('SELECT * FROM asset').fetchall()
-        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0058'])
+        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0058', '0059', '0060'])
         with closing(sqlite3.connect(self.db)) as connection, connection:
             self.assertEqual(connection.execute('SELECT * FROM asset').fetchall(), before)
             self.assertEqual(connection.execute('SELECT asset_id FROM ledger_upgrade_item').fetchall(), [(1,)])
@@ -52,7 +55,7 @@ class MigrationTests(unittest.TestCase):
                                    [(index, index) for index in range(1, 1501)])
             connection.commit()
             asset = connection.execute('SELECT * FROM asset').fetchall()
-        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0052', '0053', '0054', '0055', '0056', '0057', '0058'])
+        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0052', '0053', '0054', '0055', '0056', '0057', '0058', '0059', '0060'])
         with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT * FROM asset').fetchall(), asset)
             self.assertEqual(connection.execute('SELECT count(*) FROM task_run').fetchone()[0], 1500)
@@ -77,7 +80,7 @@ class MigrationTests(unittest.TestCase):
                                "VALUES(1,'local','a.mp4','a.mp4','video',2)")
             connection.commit()
             asset = connection.execute('SELECT * FROM asset').fetchall()
-        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0054', '0055', '0056', '0057', '0058'])
+        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0054', '0055', '0056', '0057', '0058', '0059', '0060'])
 
         def revision(connection):
             return connection.execute("SELECT n FROM ledger_revision WHERE tbl='asset'").fetchone()[0]
@@ -110,7 +113,7 @@ class MigrationTests(unittest.TestCase):
             connection.execute("INSERT INTO follow_source(provider,ref,label,url,last_error,created_at,updated_at) "
                                "VALUES('kemono','a','A','https://b.test','旧检查原因','t','t')")
             before = {table: connection.execute(f'SELECT * FROM {table}').fetchall() for table in tables}
-        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0056', '0057', '0058'])
+        self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0056', '0057', '0058', '0059', '0060'])
         with closing(sqlite3.connect(self.db)) as connection:
             for table, fields in tables.items():
                 names = [row[1] for row in connection.execute(f'PRAGMA table_info({table})')]
@@ -154,7 +157,7 @@ class MigrationTests(unittest.TestCase):
                 [('creator_tags', state, state, '本人', '旧记录', 'old') for state in ('approved', 'rejected', 'skipped')])
             connection.commit()
             before = connection.execute('SELECT * FROM review_decision ORDER BY item_key').fetchall()
-            self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058'])
+            self.assertEqual([item.version for item in upgrade(self.db, MIGRATIONS)], ['0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058', '0059', '0060'])
             self.assertEqual(connection.execute('SELECT * FROM review_decision ORDER BY item_key').fetchall(), before)
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM review_decision_history').fetchone()[0], 0)
             def revision():
@@ -197,7 +200,7 @@ class MigrationTests(unittest.TestCase):
             assets = connection.execute('SELECT * FROM asset').fetchall()
             tags = connection.execute('SELECT * FROM asset_tag').fetchall()
             self.assertEqual(len(connection.execute('PRAGMA foreign_key_check').fetchall()), 4)
-            self.assertEqual([m.version for m in upgrade(self.db, MIGRATIONS)], ['0049', '0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058'])
+            self.assertEqual([m.version for m in upgrade(self.db, MIGRATIONS)], ['0049', '0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058', '0059', '0060'])
             self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
             self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
             self.assertEqual(connection.execute('SELECT id,parent_run_id,root_run_id FROM task_run ORDER BY id').fetchall(),
@@ -223,7 +226,7 @@ class MigrationTests(unittest.TestCase):
             connection.execute("INSERT INTO asset(id,location,path,medium,disposal) VALUES(1,'local','sample.mp4','video','trash')")
             connection.execute("INSERT INTO asset_tag(asset_id,tag,source) VALUES(1,'示例','user')")
             connection.commit()
-            self.assertEqual([migration.version for migration in upgrade(self.db, MIGRATIONS)], ['0046', '0047', '0048', '0049', '0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058'])
+            self.assertEqual([migration.version for migration in upgrade(self.db, MIGRATIONS)], ['0046', '0047', '0048', '0049', '0050', '0051', '0052', '0053', '0054', '0055', '0056', '0057', '0058', '0059', '0060'])
             self.assertEqual(connection.execute("SELECT disposal,disposal_reason FROM asset WHERE id=1").fetchone(), ('trash', None))
             self.assertEqual(connection.execute("SELECT tag,source FROM asset_tag WHERE asset_id=1").fetchall(), [('示例', 'user')])
             self.assertEqual(connection.execute("SELECT count(*) FROM asset").fetchone()[0], 1)
@@ -242,7 +245,7 @@ class MigrationTests(unittest.TestCase):
         sqlite3.connect(self.db).close()
         backup = self.root / "before.db"
         done = upgrade(self.db, MIGRATIONS, backup)
-        self.assertEqual([m.version for m in done], [f'{number:04d}' for number in range(59)])
+        self.assertEqual([m.version for m in done], [f'{number:04d}' for number in range(61)])
         self.assertTrue(backup.exists())
         con = sqlite3.connect(self.db)
         tables = {row[0] for row in con.execute(
@@ -259,8 +262,9 @@ class MigrationTests(unittest.TestCase):
                          "playlist", "playlist_item",
                          "asset_tag_preference", "asset_search", "follow_playback",
                          "genre_decision", "asset_subtitle", "task_run", "performer_profile", "code_sample_image",
-                         "entity_classification", "entity_identity_link", "seed_pack_history", "schema_migration"} <= tables)
-        self.assertEqual(versions, [f'{number:04d}' for number in range(59)])
+                         "entity_classification", "entity_identity_link", "seed_pack_history", "schema_migration",
+                         "scan_pending_asset", "asset_content_translation"} <= tables)
+        self.assertEqual(versions, [f'{number:04d}' for number in range(61)])
         self.assertEqual(upgrade(self.db, MIGRATIONS), [])
         self.assertEqual(plan(self.db, MIGRATIONS)[1], [])
 
@@ -1190,7 +1194,7 @@ class StoredValueIdsTests(unittest.TestCase):
             return connection.execute(sql).fetchall()
 
     def test_old_values_become_ids_and_everything_else_stays(self):
-        self.assertEqual([m.version for m in upgrade(self.db, MIGRATIONS)], ['0057', '0058'])
+        self.assertEqual([m.version for m in upgrade(self.db, MIGRATIONS)], ['0057', '0058', '0059', '0060'])
         self.assertEqual(self.rows("SELECT id,ctx_orient,ctx_length,ctx_quality FROM asset ORDER BY id"), [
             (1, 'portrait', 'quick', 'low'), (2, 'landscape', 'long', '1080P'), (3, 'landscape', 'short', '4K'),
             (4, None, 'medium', None), (5, None, None, None)])
@@ -1217,6 +1221,71 @@ class StoredValueIdsTests(unittest.TestCase):
         after = [self.rows(f"SELECT * FROM {table} ORDER BY rowid") for table in
                  ("asset", "asset_tag", "entity_link", "record_rehome", "ledger_upgrade_repair")]
         self.assertEqual(after, before)
+
+
+
+class SqliteUriTests(unittest.TestCase):
+    def test_windows_network_share_gets_an_empty_uri_authority(self):
+        # SQLite 拒绝 `file://nas/...` 这类非本地 authority，服务器名只能放进路径。
+        for raw in (r"\\nas\peach\database\ledger.db", r"\\?\UNC\nas\peach\database\ledger.db"):
+            with self.subTest(raw=raw):
+                self.assertEqual(sqlite_uri(PureWindowsPath(raw), mode="ro"),
+                                 "file:////nas/peach/database/ledger.db?mode=ro")
+
+    def test_long_path_prefix_on_a_drive_is_dropped(self):
+        for raw in (r"\\?\C:\Peach\database\ledger.db", r"C:\Peach\database\ledger.db"):
+            with self.subTest(raw=raw):
+                self.assertEqual(sqlite_uri(PureWindowsPath(raw), mode="ro"),
+                                 "file:///C:/Peach/database/ledger.db?mode=ro")
+
+    def test_percent_hash_and_space_in_windows_paths_stay_part_of_the_file_name(self):
+        cases = {
+            r"\\nas\peach\50% #1\my ledger.db": "file:////nas/peach/50%25%20%231/my%20ledger.db?mode=ro",
+            r"\\?\UNC\nas\peach\#%23\ledger.db": "file:////nas/peach/%23%2523/ledger.db?mode=ro",
+            r"D:\数据 #2\100%.db": "file:///D:/%E6%95%B0%E6%8D%AE%20%232/100%25.db?mode=ro",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(sqlite_uri(PureWindowsPath(raw), mode="ro"), expected)
+
+    def test_query_parameters_are_optional_and_joined_in_order(self):
+        path = PureWindowsPath(r"\\nas\peach\ledger.db")
+        self.assertEqual(sqlite_uri(path), "file:////nas/peach/ledger.db")
+        self.assertEqual(readonly_uri(path, immutable=True), "file:////nas/peach/ledger.db?mode=ro&immutable=1")
+
+    @unittest.skipIf(os.name == "nt", "Windows 文件名不能含 `?`")
+    def test_posix_paths_keep_the_as_uri_form_and_open_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp).resolve() / "a?b #50%" / "ledger.db"
+            db.parent.mkdir()
+            with closing(sqlite3.connect(db)) as connection, connection:
+                connection.execute("CREATE TABLE t(v)")
+            self.assertEqual(sqlite_uri(db), db.as_uri())
+            self.assertEqual(readonly_uri(db), db.as_uri() + "?mode=ro")
+            with closing(sqlite3.connect(readonly_uri(db), uri=True)) as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM t").fetchone(), (0,))
+
+    @unittest.skipUnless(os.name == "nt", "UNC 共享只存在于 Windows")
+    def test_a_ledger_on_a_real_unc_share_opens_read_only(self):
+        # 管理共享 `\\主机\C$` 把临时目录变成真实 UNC 路径，只有这里能证明 SQLite 接受 `file:////server/share`。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            local = Path(tmp).resolve() / "ledger #1.db"
+            with closing(sqlite3.connect(local)) as connection, connection:
+                connection.execute("CREATE TABLE t(v)")
+                connection.execute("INSERT INTO t VALUES(7)")
+            rest = str(local)[len(local.drive):]
+            shares = [Path(rf"\\{host}\{local.drive[0]}${rest}") for host in (socket.gethostname(), "127.0.0.1")]
+            share = next((path for path in shares if path.is_file()), None)
+            if share is None:
+                self.skipTest(f"管理共享不可达（{', '.join(map(str, shares))}），runner 未开放默认管理共享")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "authority"):
+                sqlite3.connect(share.as_uri() + "?mode=ro", uri=True).close()
+            with closing(sqlite3.connect(readonly_uri(share), uri=True)) as connection:
+                self.assertEqual(connection.execute("SELECT v FROM t").fetchone(), (7,))
+                with self.assertRaises(sqlite3.OperationalError):
+                    connection.execute("INSERT INTO t VALUES(8)")
+            with LedgerDatabase(share).read_connection() as connection:
+                self.assertEqual(connection.execute("SELECT v FROM t").fetchone()[0], 7)
 
 
 if __name__ == "__main__":

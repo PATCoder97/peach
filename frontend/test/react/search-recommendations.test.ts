@@ -7,7 +7,9 @@ describe('搜索图片推荐', () => {
       entity_id: 20, entity_name: '作者', official_avatar_url: '/avatar-fixture' };
     const request = vi.fn(async (_url: string) => ({
       items: { items: [{ id: 11, name: '本地作品' }] },
-      jav: { items: [{ id: 12, asset_id: 12, code: 'ABW-101', performer_refs: [{ id: 15, name: '女优', has_image: true }] }] },
+      jav: { items: [{ id: 12, asset_id: 12, code: 'ABW-101', performer_refs: [
+        { id: 15, name: '女优', has_image: true }, { id: 16, name: '共演者', has_image: true },
+      ] }] },
       feeds: { items: [{ id: 12, code: 'ABW-102', cover_url: '/release-cover' }] },
       authors: { items: [{ k: '作者', key: source.author_key, entity_id: 20,
         avatar: '/author-avatar', avatar_fallback: '/author-mirror', latest: '2025-03-04T05:06:07Z' }] },
@@ -25,11 +27,15 @@ describe('搜索图片推荐', () => {
     const entry = (kind: string) => groups.find(group => group.kind === kind)!.items[0]!;
     expect(entry('asset').id).toBe(11);
     expect(entry('jav').href).toBe('/assets/12');
-    expect(entry('jav').who).toBe('女优');
+    expect(entry('jav').identity).toMatchObject({
+      is_jav: true, performers: ['女优', '共演者'],
+      performer_entities: [{ id: 15, name: '女优' }, { id: 16, name: '共演者' }],
+    });
     expect(entry('release').href).toBe('/works/ABW-102');
     expect(entry('release').card?.sourceWork).toBe(true);
     expect(entry('post').href).toBe('/posts/12');
     expect(entry('post').who).toBe('作者');
+    expect(entry('post').authorHref).toBe('/creators/20');
     expect(entry('post').whoAvatarHtml).toContain('/avatar-fixture');
     expect(entry('post').card?.thumb_url).toBe('/post-cover');
     expect(entry('photo').href).toBe('/posts/13');
@@ -56,7 +62,7 @@ describe('搜索图片推荐', () => {
     expect(groups.find(group => group.kind === 'jav')!.items).toEqual([]);
     expect(groups.find(group => group.kind === 'post')!.items).toEqual([]);
     expect(groups.find(group => group.kind === 'author')!.items[0]!.href).toBe('/follow?author=name%3A%E4%BD%9C%E8%80%85');
-    expect(groups.find(group => group.kind === 'author')!.items[0]!.subtitle).toBe('更新时间未取得');
+    expect(groups.find(group => group.kind === 'author')!.items[0]!.subtitle).toBe('更新时间未知');
     expect(groups.find(group => group.kind === 'performer')!.action).toBe('订阅新作');
     expect(groups.some(group => group.pending)).toBe(false);
   });

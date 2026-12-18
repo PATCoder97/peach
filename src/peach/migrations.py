@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
+from urllib.parse import quote, urlencode
 
 from .user_messages import UserRuntimeError
 
@@ -58,10 +60,40 @@ def applied(connection: sqlite3.Connection) -> dict[str, str]:
     )}
 
 
+def sqlite_uri(db_path: str | os.PathLike[str], **query: str) -> str:
+    r"""SQLite 文件 URI，`query` 是 `mode=ro` 这类 URI 参数；路径里的 `%`、`#`、`?`、空格按文件名编码。
+
+    Windows 网络共享 `\\server\share\...`（含 `\\?\UNC\` 形式）写成 authority 为空的
+    `file:////server/share/...`：`as_uri()` 给出的 `file://server/...` 会被 SQLite 以
+    「invalid uri authority」拒绝。映射盘符经 `Path.resolve()` 也会变成这种路径。
+    `\\?\C:\...` 去掉长路径前缀，按普通盘符处理。
+    """
+    path = db_path if isinstance(db_path, PurePath) else Path(db_path)
+    if isinstance(path, Path):
+        path = path.absolute()
+    if isinstance(path, PureWindowsPath):
+        text = str(path)
+        if text.startswith("\\\\?\\UNC\\"):
+            text = "\\\\" + text.removeprefix("\\\\?\\UNC\\")
+        else:
+            text = text.removeprefix("\\\\?\\")
+        text = text.replace("\\", "/")
+        # 盘符 `C:` 的冒号保持原样，与 `as_uri()` 一致；SQLite 去掉 `/C:` 前的斜杠后交给 Win32。
+        uri = ("file://" if text.startswith("//") else "file:///") + quote(text, safe="/:")
+    else:
+        uri = Path(path).absolute().as_uri()
+    return f"{uri}?{urlencode(query, quote_via=quote)}" if query else uri
+
+
+def readonly_uri(db_path: str | os.PathLike[str], *, immutable: bool = False) -> str:
+    """SQLite 只读 URI，路径规则见 `sqlite_uri`。"""
+    return sqlite_uri(db_path, mode="ro", **({"immutable": "1"} if immutable else {}))
+
+
 def plan(db_path: Path, directory: Path) -> tuple[list[Migration], list[Migration]]:
     all_migrations = discover(directory)
     # status 对既有数据库使用 SQLite 只读 URI，保证不会创建 journal/WAL 或触发隐式写入。
-    connection = (sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    connection = (sqlite3.connect(readonly_uri(db_path), uri=True)
                   if db_path.exists() else sqlite3.connect(':memory:'))
     try:
         done = applied(connection)

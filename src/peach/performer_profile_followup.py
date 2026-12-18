@@ -68,7 +68,7 @@ TASK_LABEL = task_label(TASK_KEY)
 SOURCE = "auto:performer-profile"
 MINNANO, AVBASE, AVWIKIDB, JAVDB = alias.MINNANO, "avbase", "avwikidb", "javdb"
 #: javdb 的女优页不另设间隔：取页时等 `library_processing.SOURCE_LIMITER`，与资料处理、订阅源同一份。
-#: 配额按出口 IP 算，两份互不知情的间隔同时跑会叠到每分钟 30 多页，超过用户定的 20 页（docs/SOURCING.md）。
+#: 配额按出口 IP 算，两份互不知情的间隔同时跑会叠到每分钟 30 多页，超过用户定的 20 页。
 #: avbase 女优页与 minnano-av、avwikidb 同一档间隔（2026-11-04 实测 4 秒一页、32 页没撞墙）。
 AVBASE_INTERVAL = 3.0
 _AVBASE_LIMITER = HostLimiter({"avbase.net": AVBASE_INTERVAL})
@@ -691,7 +691,7 @@ def _visit_javdb(contract, pages, entity_id: int, names, batch: str, base: dict,
         except alias.Unavailable as error:
             notes.append(f"{key} {error}")
             continue
-        if javdb.LOGIN.search(html):
+        if javdb.login_page(html):
             # 回 200 的登入页不是「搜过、站上没有她」：丢掉缓存，按未取得等下一轮。
             pages.forget(url)
             notes.append(_said("note.loginPage", key=key))

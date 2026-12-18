@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import errno
 import hashlib
 import json
 import logging
@@ -21,8 +22,9 @@ import httpx
 from filelock import FileLock, Timeout
 
 from . import (__version__, desktop_installer, distribution, release_signing, release_updates,
-               settings_file, update_packages)
+               settings_file, update_delta, update_packages)
 from .fsutil import atomic_write_text
+from .migrations import readonly_uri
 from .windows_update import replace_with_retry
 from . import update_tasks
 from .user_messages import (UserFacingError, UserRuntimeError, UserTimeoutError, UserValueError, message_fields,
@@ -36,6 +38,8 @@ TRANSACTION_ID = re.compile(r"[0-9a-f]{32}")
 KEEP_BACKUPS = 2
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 2 * 1024 * 1024 * 1024
+#: 空间估算之外的余量：新版可能比现装的大，缺的工具包按需补下，文件系统也有簇浪费。
+SPACE_MARGIN = 512 * 1024 * 1024
 
 
 def state_path() -> Path:
@@ -95,6 +99,52 @@ def _failure(error: BaseException) -> dict:
     return {"message": str(error)}
 
 
+def disk_full(error: BaseException) -> bool:
+    """磁盘写满：POSIX 的 ENOSPC，Windows 的 ERROR_HANDLE_DISK_FULL（39）与 ERROR_DISK_FULL（112）。"""
+    return isinstance(error, OSError) and (error.errno == errno.ENOSPC
+                                           or getattr(error, "winerror", None) in (39, 112))
+
+
+def _tree_size(root: Path) -> int:
+    total = 0
+    for directory, _names, files in os.walk(root):
+        for name in files:
+            try:
+                total += (Path(directory) / name).lstat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def required_space(release: dict, target: Path) -> int:
+    """更新事务在程序所在卷上的峰值占用（字节）。
+
+    事务目录建在程序目录旁，下载的程序包（增量包用不了时还要再下更新包）、展开的暂存程序和
+    更新助手副本同时存在。更新包复用现装工具，暂存程序最终和现装目录一样大；助手只复制
+    `Peach.exe` 与 `_internal`。旧程序挪进事务的 `backup` 是同卷改名，不占新空间。
+    """
+    delta = release.get("delta") if isinstance(release.get("delta"), dict) else {}
+    download = sum(size for size in (release.get("asset_size"), delta.get("size"))
+                   if type(size) is int and size > 0)
+    helper = _tree_size(target / "_internal")
+    try:
+        helper += (target / "Peach.exe").stat().st_size
+    except OSError:
+        pass
+    return download + _tree_size(target) + helper + SPACE_MARGIN
+
+
+def ensure_space(release: dict, target: Path | None = None) -> None:
+    """程序所在卷放不下这次更新时不开始下载，提示还差多少、在哪个盘。"""
+    from .data_storage import format_size
+    target = Path(sys.executable).resolve().parent if target is None else target
+    needed = required_space(release, target)
+    free = shutil.disk_usage(target.parent).free
+    if free < needed:
+        raise UserValueError("errors.standaloneUpdate.notEnoughSpace",
+                             {"path": str(target.parent), "free": format_size(free), "needed": format_size(needed)})
+
+
 def installation_pending() -> bool:
     """当前独立包仍在安装确认期；兼容未保留任务预约的更新助手。"""
     if not distribution.standalone():
@@ -105,7 +155,8 @@ def installation_pending() -> bool:
             and Path(data['target']).resolve() == Path(sys.executable).resolve().parent)
 
 
-def extract(archive: Path, destination: Path, progress, *, tool_files: set[str] | None = None) -> Path:
+def extract(archive: Path, destination: Path, progress, *, tool_files: set[str] | None = None,
+            require_app: bool = True) -> Path:
     destination = destination.resolve()
     with zipfile.ZipFile(archive) as package:
         entries = package.infolist()
@@ -128,9 +179,14 @@ def extract(archive: Path, destination: Path, progress, *, tool_files: set[str] 
             package.extract(item, destination)
             progress(index + 1, len(entries))
     root = destination / "Peach"
-    if tool_files is None and (not (root / "Peach.exe").is_file() or not (root / "_internal" / "standalone.txt").is_file()):
-        raise UserValueError("errors.standaloneUpdate.notStandalone")
+    if require_app and tool_files is None:
+        _require_standalone(root)
     return root
+
+
+def _require_standalone(root: Path) -> None:
+    if not (root / "Peach.exe").is_file() or not (root / "_internal/standalone.txt").is_file():
+        raise UserValueError("errors.standaloneUpdate.notStandalone")
 
 
 def download(url: str, archive: Path, size: int, digest: str, progress) -> None:
@@ -164,11 +220,17 @@ def _download_once(url: str, archive: Path, size: int, digest: str, progress) ->
 
 
 def prepare_tools(stage: Path, target: Path, transaction: Path, release: dict, data: dict,
-                  *, report=None, fetch=None) -> None:
+                  *, report=None, fetch=None, defer_optional=False) -> None:
     report, fetch = report or write, fetch or download
     manifest = update_packages.read_manifest(stage, release["latest_version"])
+    tools = manifest["tools"]
+    if defer_optional:
+        # 新装和未下载模型的轻量安装沿用按需模式。已有工具仍按摘要复用或升级。
+        tools = {key: bundle for key, bundle in tools.items()
+                 if key not in update_packages.SELF_PROVISIONED
+                 or (target / update_packages.TOOL_PATHS[key][0]).is_dir()}
     missing = []
-    for tool, bundle in manifest["tools"].items():
+    for tool, bundle in tools.items():
         if update_packages.matches(stage, bundle["files"]):
             continue
         if update_packages.matches(target, bundle["files"]):
@@ -197,7 +259,7 @@ def prepare_tools(stage: Path, target: Path, transaction: Path, release: dict, d
             destination = update_packages.checked_path(stage, name)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(update_packages.checked_path(extracted, name), destination)
-    for tool, bundle in manifest["tools"].items():
+    for tool, bundle in tools.items():
         if not update_packages.matches(stage, bundle["files"]):
             raise UserValueError("errors.standaloneUpdate.toolReuseFailed", {"tool": tool})
 
@@ -236,7 +298,11 @@ def signed_release(release: dict) -> dict:
         raise UserValueError("errors.standaloneUpdate.signatureFailed")
     full = release.get("full_url")
     full = digests.get(full.rsplit("/", 1)[1]) if isinstance(full, str) else None
-    return dict(release, asset_digest="sha256:" + digests[name], full_digest=full and "sha256:" + full)
+    signed = dict(release, asset_digest="sha256:" + digests[name], full_digest=full and "sha256:" + full)
+    delta = signed.pop("delta", None)
+    if delta and (verified := digests.get(delta["url"].rsplit("/", 1)[-1])):
+        signed["delta"] = {**delta, "digest": "sha256:" + verified}
+    return signed
 
 
 def checked_asset(digest: object, size: object, label: str | dict) -> tuple[str, int]:
@@ -256,12 +322,52 @@ def fetch_package(url: str, size: int, digest: str, transaction: Path, name: str
     write(data, state="verifying", progress=66, **message_fields("jobMessage.standaloneUpdate.verifying"))
     write(data, state="extracting", **message_fields("jobMessage.standaloneUpdate.extracting"))
     shutil.rmtree(transaction / "stage", ignore_errors=True)
-    stage = extract(archive, transaction / "stage", lambda done, count: write(data, progress=67 + round(done / count * 8)))
+    stage = extract(archive, transaction / "stage", lambda done, count: _stage_progress(data, 67, 8, done, count))
+    _require_version(stage, version)
+    archive.unlink()
+    return stage
+
+
+def _stage_progress(data: dict, start: int, span: int, done: int, count: int) -> None:
+    progress = start + round(done / count * span)
+    if data.get("progress") != progress:
+        write(data, progress=progress)
+
+
+def _require_version(stage: Path, version: str) -> None:
     from .buildinfo import read_build_info
+
     info = read_build_info(stage / "_internal")
     if not info or info.version != version:
         raise UserValueError("errors.standaloneUpdate.versionMismatch")
+
+
+def _fetch_delta(delta: dict, target: Path, transaction: Path, version: str, data: dict) -> Path:
+    checksum, size = checked_asset(delta.get("digest"), delta.get("size"), {"code": "labels.standaloneUpdate.updatePackage"})
+    archive = transaction / "delta.zip"
+    write(data, total=size)
+    download(delta["url"], archive, size, checksum,
+             lambda count: write(data, downloaded=count, progress=round(count / size * 65, 1)))
+    write(data, state="extracting", progress=66, **message_fields("jobMessage.standaloneUpdate.extracting"))
+    stage = extract(archive, transaction / "stage",
+                    lambda done, count: _stage_progress(data, 66, 4, done, count), require_app=False)
+    update_delta.reassemble(target, stage, __version__, version, max_bytes=MAX_EXPANDED,
+                            progress=lambda done, count: _stage_progress(data, 70, 5, done, count))
+    _require_standalone(stage)
+    _require_version(stage, version)
+    archive.unlink()
     return stage
+
+
+def _preferred_package(release: dict, target: Path, transaction: Path, digest: str, data: dict) -> Path:
+    version, size = release["latest_version"], release["asset_size"]
+    if delta := release.get("delta"):
+        try:
+            return _fetch_delta(delta, target, transaction, version, data)
+        except (OSError, ValueError, zipfile.BadZipFile, httpx.HTTPError) as exc:
+            write(data, state="downloading", total=data["downloaded"] + size,
+                  **message_fields("jobMessage.standaloneUpdate.packageUnusable", {"error": nested_message(exc)}))
+    return fetch_package(release["asset_url"], size, digest, transaction, "package", version, data)
 
 
 def prepare(data: dict, lock: FileLock) -> None:
@@ -277,16 +383,17 @@ def prepare(data: dict, lock: FileLock) -> None:
         target = Path(sys.executable).resolve().parent
         if state_path().resolve().is_relative_to(target):
             raise UserValueError("errors.standaloneUpdate.dataInsideProgram")
+        ensure_space(release, target)
         transaction = target.parent / f".{target.name}-update-{data['id']}"
         transaction.mkdir()
         version = release["latest_version"]
         write(data, transaction=str(transaction), target=str(target), version=version,
               total=total, downloaded=0, state="downloading", **message_fields("jobMessage.standaloneUpdate.downloading"))
-        stage = fetch_package(release["asset_url"], total, digest, transaction, "package", version, data)
+        stage = _preferred_package(release, target, transaction, digest, data)
         if release.get("package_kind") == "update":
             write(data, state="preparing", **message_fields("jobMessage.standaloneUpdate.reusingTools"))
             try:
-                prepare_tools(stage, target, transaction, release, data)
+                prepare_tools(stage, target, transaction, release, data, defer_optional=True)
             except (ValueError, KeyError, TypeError, FileNotFoundError) as exc:
                 # 清单格式、工具集合或工具包与本版更新器对不上：完整包自带全部工具，不经清单。
                 try:
@@ -301,13 +408,31 @@ def prepare(data: dict, lock: FileLock) -> None:
         desktop_installer.carry_uninstaller(target, stage)
         # 助手从自己的目录运行，正式目录与暂存目录都不会被它的 DLL 句柄占用。
         helper = transaction / "helper"
-        shutil.copytree(target, helper, ignore=shutil.ignore_patterns("*.log"))
+        _copy_update_helper(target, helper)
         write(data, stage=str(stage), helper=str(helper), state="ready", progress=100,
               **message_fields("jobMessage.standaloneUpdate.ready"))
     except Exception as exc:
-        write(data, state="error", progress=0, **_failure(exc))
+        failure = _failure(exc)
+        if disk_full(exc) and data.get("transaction"):
+            # 写满时这次没下完的包和暂存只会继续占着空间；事务还没就绪，删掉不影响现装版本。
+            transaction = Path(data["transaction"])
+            shutil.rmtree(transaction, ignore_errors=True)
+            failure = message_fields("errors.standaloneUpdate.diskFull", {"path": str(transaction.parent)})
+        write(data, state="error", progress=0, **failure)
     finally:
         lock.release()
+
+
+def _copy_update_helper(installed: Path, helper: Path) -> None:
+    """更新助手只运行 Python 应用，媒体工具由切换后的应用目录提供。"""
+    ignore_logs = shutil.ignore_patterns("*.log")
+
+    def ignore(directory, names):
+        if Path(directory) == installed:
+            return set(names) - {"Peach.exe", "_internal"}
+        return ignore_logs(directory, names)
+
+    shutil.copytree(installed, helper, ignore=ignore)
 
 
 def start() -> dict:
@@ -509,7 +634,7 @@ def restore_database(data: dict) -> None:
     backup = config.directory("state") / "update-backups" / data["id"] / "ledger.db"
     if not backup.is_file():
         return
-    with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(database)) as destination:
+    with closing(sqlite3.connect(readonly_uri(backup), uri=True)) as source, closing(sqlite3.connect(database)) as destination:
         source.backup(destination)
         if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise UserRuntimeError("errors.standaloneUpdate.databaseRestoreCheckFailed")

@@ -13,12 +13,15 @@ import { checkClientUpdates, useClientUpdates } from '../client-updates';
 import { codedText, jobText, serverLabel, serverText } from '../../core/server-text';
 import type { ReleaseNotes, ReleaseState, UpdateJob } from '../bundle';
 import { Note } from '../components/note';
+import { CommandBlock } from '../components/code-block';
+import { AnimatedNumber } from '../components/animated-number';
 import { Progress } from '../components/progress';
 import { StatusLabel } from '../components/status-label';
 import { DockerUpdateProgress, useDockerUpdate } from './docker-update';
 import { RELEASE_NOTICE_EVENT } from '../release-notice';
 import { CommandSteps, Disclosure, ErrorText, ExternalLink, Fact, FactList, Footer, Help, Section, Stack } from './section';
 import { busyProps, useAction } from './use-action';
+import { useCheckReceipt } from './use-check-receipt';
 import { interfaceLanguage, joinList, t } from '../../i18n';
 
 const ACTIVE = new Set(['downloading', 'verifying', 'extracting', 'preparing', 'restarting', 'installing']);
@@ -38,7 +41,8 @@ function referenceUrl(reference: string): string {
 
 /** 条目文字里反引号包住的片段显示成代码，issue 与 PR 编号显示成链接（GitHub 会把 PR 的 issues 地址转到 PR）。 */
 function InlineText({ text }: { text: string }) {
-  return <>{text.split('`').map((part, index) => index % 2 ? <code key={index}>{part}</code>
+  return <>{text.split('`').map((part, index) => index % 2 ? <code key={index}
+    className="wrap-anywhere rounded-sm bg-background-tertiary-default px-1 font-mono">{part}</code>
     : part.split(REFERENCE).map((piece, inner) => inner % 2
       ? <a key={`${index}-${inner}`} href={referenceUrl(piece)} target="_blank" rel="noopener noreferrer"
         className="text-accent-600 hover:underline">{piece}</a>
@@ -82,6 +86,7 @@ export function ReleaseUpdates({ initial, initialJob }: { initial: ReleaseState;
   /** 挂上时已有的那份快照可能比 `initial`／`initialJob` 旧，只接之后取到的。 */
   const mountedSnapshot = useRef(snapshot);
   const action = useAction();
+  const { checked, checkFailed } = useCheckReceipt();
   const prompted = useRef(false);
   const mounted = useRef(true);
   const running = ACTIVE.has(job.state);
@@ -134,8 +139,17 @@ export function ReleaseUpdates({ initial, initialJob }: { initial: ReleaseState;
       checkClientUpdates();
     });
   };
-  const check = () => void action.run('check', (signal) => apiGet<ReleaseState>('/api/configuration/updates', signal), setData,
-    (cause) => { setData({ ...initial, state: 'error' }); action.setError(errorMessage(cause)); });
+  const check = () => void action.run('check', (signal) => apiGet<ReleaseState>('/api/configuration/updates', signal), (next) => {
+    setData(next);
+    const message = serverText(next);
+    if (next.state === 'error') checkFailed(t('settings:releaseUpdates.check'), message);
+    else checked(message || t('settings:releaseUpdates.checkDone'));
+  }, (cause) => {
+    const message = errorMessage(cause);
+    setData({ ...initial, state: 'error' });
+    action.setError(message);
+    checkFailed(t('settings:releaseUpdates.check'), message);
+  });
 
   const pollError = failures >= LOST_AFTER_FAILURES ? t('settings:releaseUpdates.connectionLost') : '';
   const error = action.error || pollError || container.error;
@@ -176,17 +190,22 @@ export function ReleaseUpdates({ initial, initialJob }: { initial: ReleaseState;
         {/* 容器没启用 Watchtower 时没有应用内更新：在宿主机上拉镜像、重建容器，并说明怎样才能一键更新。 */}
         {data.state === 'available' && !error && !oneClick && container.job.state === 'idle' && data.steps?.length
           ? <>
-              <CommandSteps label={t('settings:releaseUpdates.updateOnHost')}
-                steps={data.steps.map((step) => ({ ...step, text: serverLabel(`release.dockerStep.${step.id}`, step.text) }))} />
+              <Help>{t('settings:releaseUpdates.containerPanel')}</Help>
+              <Disclosure summary={t('settings:releaseUpdates.updateOnHost')}>
+                <CommandSteps label={t('settings:releaseUpdates.updateOnHost')}
+                  steps={data.steps.map((step) => ({ ...step, text: serverLabel(`release.dockerStep.${step.id}`, step.text) }))} />
+              </Disclosure>
               <Help>{(data.one_click?.reason ? codedText(data.one_click, 'reason') : '') || t('settings:releaseUpdates.watchtowerHint')}</Help>
             </> : null}
+        {container.recoveryCommand && error === container.error ? <Disclosure summary={t('settings:releaseUpdates.updateOnHost')}>
+          <CommandBlock command={container.recoveryCommand} /></Disclosure> : null}
         <DockerUpdateProgress job={container.job} />
         {job.state === 'error' ? <ErrorText>{jobText(job)}</ErrorText> : null}
         {job.state !== 'idle' && job.state !== 'error' ? (
           <div aria-live="polite" className="flex flex-col gap-2">
             <Progress label={t('settings:releaseUpdates.progressLabel')} value={job.progress} stops={STOPS} />
             <Help>{t('settings:releaseUpdates.progressSteps')} {jobText(job)}</Help>
-            <Help>{reading}</Help>
+            <Help><AnimatedNumber value={reading} /></Help>
           </div>
         ) : null}
       </Stack>}

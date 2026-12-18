@@ -72,8 +72,18 @@ const paths = (root: ParentNode) => [...root.querySelectorAll<HTMLInputElement>(
 const field = (root: ParentNode, key: string) => root.querySelector<HTMLInputElement>(`#f-${key}`);
 const radio = (root: ParentNode, label: string) =>
   [...root.querySelectorAll('label')].find((node) => node.textContent?.trim() === label);
-const advanced = (root: ParentNode) => [...root.querySelectorAll('summary')].find((node) => node.textContent === '高级设置');
+const advanced = (root: ParentNode) => buttonNamed('高级设置', root);
+async function fillRequiredInputs(root: ParentNode) {
+  for (const path of paths(root)) if (!path.value) await type(path, 'D:\\Videos');
+  const password = root.querySelector<HTMLInputElement>('#access-password');
+  const confirmation = root.querySelector<HTMLInputElement>('#access-confirm');
+  if (!password || !confirmation) return;
+  if (!password.value) await type(password, 'setup-password');
+  if (!confirmation.value) await type(confirmation, password.value);
+}
+
 const submitForm = async (root: ParentNode) => {
+  await fillRequiredInputs(root);
   for (let count = 0; count < 3 && !buttonNamed('完成设置', root); count++) {
     await click(buttonNamed('开始设置', root) || buttonNamed('继续', root));
     await settle();
@@ -116,6 +126,7 @@ it('编辑草稿随步骤匹配场景标题、说明和操作文字', async () =
   apply();
   expect(caption()).toEqual(['私人馆藏。', '整理你的收藏。']);
   await click(buttonNamed('开始整理', host));
+  await fillRequiredInputs(host);
   apply();
   expect(caption()).toEqual(['让文件成为馆藏。', '按媒体库归类，文件保留在原来的位置。']);
   await click(buttonNamed('下一步', host));
@@ -130,17 +141,22 @@ it('编辑草稿随步骤匹配场景标题、说明和操作文字', async () =
   expect(buttonNamed('开始整理', host)).not.toBeNull();
 });
 
-it('首启版本统计与错误诊断默认勾选，取消后共同关闭', async () => {
+it('首启基础诊断默认选中，馆藏研究由统一的可选遥测设置管理', async () => {
   const reporting = { usage: true, errors: true, available: false,
     fields: { usage: '版本与系统', errors: '异常链与错误码' }, notice: '不发送媒体信息' };
-  const { host, sent } = await open({ remote_reporting: reporting, access_enabled: false },
+  const librarySharing = { available: false, consent_schema: 5, fields: ['作品编号'], field_codes: [],
+    notice: '每周最多发送一次', notice_code: '' };
+  const { host, sent } = await open({ remote_reporting: reporting, library_sharing: librarySharing, access_enabled: false },
     { [SETUP_URL]: { status: 200, body: done() } });
   const reportingSwitches = host.querySelectorAll<HTMLInputElement>('input[aria-label="发送版本统计与错误诊断（推荐）"]');
   expect(reportingSwitches).toHaveLength(1);
   expect(reportingSwitches[0]!.checked).toBe(true);
   await click(reportingSwitches[0]!);
+  expect(host.querySelector('input[role="switch"][aria-label="参与馆藏与偏好研究"]')).toBeNull();
+  expect([...host.querySelectorAll('[data-status-tone="neutral"]')].filter(node => node.textContent === '上传服务未配置')).toHaveLength(1);
   await submitForm(host);
   expect(sent(SETUP_URL).remote_reporting).toEqual({ usage: false, errors: false });
+  expect(sent(SETUP_URL)).not.toHaveProperty('library_sharing');
 });
 
 /** 这句错误在页面上只有一份，落在一个 `role="alert"` 里，并由框的 `aria-describedby` 指到。 */
@@ -163,15 +179,15 @@ it('目录与访问范围直接显示，端口和局域网名称按需展开', a
   expect(host.textContent).toContain('完成设置后扫描媒体目录');
   // 「谁可以访问」是两段式单选，局域网在左边并且默认选中。
   const group = host.querySelector('[role="radiogroup"]')!;
-  expect(group.closest('details')).toBeNull();
+  expect(group.closest('details, [role="group"][aria-hidden]')).toBeNull();
   expect([...group.querySelectorAll('input[type="radio"]')].map((input) => [
     (input as HTMLInputElement).value, (input as HTMLInputElement).checked])).toEqual([['2', true], ['1', false]]);
 });
 
 it('读取策略直接显示，新增文件夹沿用所属媒体库', async () => {
   const { host, sent } = await open({}, { [SETUP_URL]: { status: 200, body: done() } });
-  expect(host.querySelector('[data-media-read-policy]')?.closest('details')).toBeNull();
-  expect(host.querySelector('[data-library-head]')?.closest('details')).toBeNull();
+  expect(host.querySelector('[data-media-read-policy]')?.closest('details, [role="group"][aria-hidden]')).toBeNull();
+  expect(host.querySelector('[data-library-head]')?.closest('details, [role="group"][aria-hidden]')).toBeNull();
   await click(buttonNamed('添加文件夹', host));
   await type(paths(host)[1], 'E:\\More');
   await submitForm(host);
@@ -235,6 +251,28 @@ it('选「只有这台电脑」时局域网地址整项消失，也不随提交�
 });
 
 describe('访问密码', () => {
+  it('打开密码后，空密码、缺少确认和不匹配都留在访问步骤', async () => {
+    const { host, fetcher } = await open({ access_enabled: false });
+    await click(buttonNamed('开始设置', host));
+    await type(paths(host)[0], 'D:\\Videos');
+    await click(buttonNamed('继续', host));
+    await click(switches(host)[0]);
+    const password = host.querySelector<HTMLInputElement>('#access-password');
+    const confirmation = host.querySelector<HTMLInputElement>('#access-confirm');
+    await click(buttonNamed('继续', host));
+    expect(document.activeElement).toBe(password);
+    expectAnnounced(host, password, '请输入访问密码');
+    await type(password, 'setup-password');
+    await click(buttonNamed('继续', host));
+    expect(document.activeElement).toBe(confirmation);
+    expect(confirmation?.getAttribute('aria-invalid')).toBe('true');
+    await type(confirmation, 'wrong-password');
+    await click(buttonNamed('继续', host));
+    expectAnnounced(host, confirmation, '两次输入的密码不一致');
+    expect(buttonNamed('完成设置', host)).toBeNull();
+    expect(fetcher.mock.calls.some(([url]) => url === SETUP_URL)).toBe(false);
+  });
+
   it('切换访问范围保留已填写的密码，访问地址跟随表单值', async () => {
     const { host, sent } = await open({}, { [SETUP_URL]: { status: 200, body: done() } });
     await type(host.querySelector<HTMLInputElement>('#access-password'), 'secret-password');
@@ -273,9 +311,9 @@ describe('访问密码', () => {
 describe('Peach 代理', () => {
   const proxyMode = (host: ParentNode) => host.querySelector('[aria-labelledby="setup-proxy-title"] [aria-haspopup="listbox"]');
 
-  it('跟随环境为初始值，自定义地址随设置提交，直连不携带隐藏地址', async () => {
+  it('跟随系统为初始值，自定义地址随设置提交，直连不携带隐藏地址', async () => {
     const { host, sent } = await open({}, { [SETUP_URL]: { status: 400, body: { error: '稍后重试' } } });
-    expect(proxyMode(host)?.textContent).toContain('跟随环境');
+    expect(proxyMode(host)?.textContent).toContain('跟随系统');
     expect(host.querySelector('#setupProxyAddress')).toBeNull();
     await submitForm(host);
     expect(sent(SETUP_URL).peach_proxy).toEqual({ mode: 'environment', proxy: '' });
@@ -312,27 +350,36 @@ describe('Peach 代理', () => {
     expect(host.textContent?.includes('回环地址指向容器自身')).toBe(docker);
     await type(address, 'http://host.docker.internal:7890');
     expect(host.textContent).not.toContain('回环地址指向容器自身');
-    await choose(proxyMode(host), '跟随环境');
+    await choose(proxyMode(host), '跟随系统');
     expect(host.textContent).not.toContain('回环地址指向容器自身');
   });
 });
 
 describe('媒体库', () => {
-  it('稍后添加媒体库收起目录并跳过扫描，取消勾选保留已填路径', async () => {
+  it('目录为空时稍后添加直接进入访问设置，完成后跳过扫描', async () => {
     const { host, sent } = await open({ access_enabled: false }, { [SETUP_URL]: {
       status: 200, body: done({ skip_media: true, scan_requested: false }),
     } });
-    await type(paths(host)[0], 'E:\\Films');
-    await click(radio(host, '稍后添加媒体库'));
-    expect(paths(host)).toHaveLength(0);
-    expect(host.textContent).not.toContain('完成设置后扫描');
+    await click(buttonNamed('开始设置', host));
+    expect(buttonNamed('继续', host)).toBeNull();
+    await click(buttonNamed('稍后添加', host));
+    expect(host.querySelector('h1')?.textContent).toBe('在哪里使用 Peach？');
+    await click(buttonNamed('继续', host));
     expect(host.querySelector('[aria-labelledby="setup-summary-title"]')?.textContent).toContain('稍后添加');
-    await click(radio(host, '稍后添加媒体库'));
-    expect(paths(host)[0]?.value).toBe('E:\\Films');
-    await click(radio(host, '稍后添加媒体库'));
-    await submitForm(host);
+    await click(buttonNamed('完成设置', host)); await settle();
     expect(sent(SETUP_URL)).toMatchObject({ media_dir: [], skip_media: true, scan_now: false });
     expect(host.textContent).toContain('可在「媒体库与入库」添加媒体目录并开始扫描。');
+  });
+
+  it('跳过已填目录后返回，仍可沿用原路径并启用首次扫描', async () => {
+    const { host, sent } = await open({ access_enabled: false }, { [SETUP_URL]: { status: 200, body: done() } });
+    await click(buttonNamed('开始设置', host));
+    await type(paths(host)[0], 'E:\\Films');
+    await click(buttonNamed('稍后添加', host));
+    await click(buttonNamed('返回', host));
+    expect(paths(host)[0]?.value).toBe('E:\\Films');
+    await submitForm(host);
+    expect(sent(SETUP_URL)).toMatchObject({ media_dir: [{ path: 'E:\\Films' }], skip_media: false, scan_now: true });
   });
 
   it('媒体库图标与来源色随同库的全部目录保存', async () => {
@@ -357,7 +404,9 @@ describe('媒体库', () => {
     await choose(rows(host)[0]!.querySelector('[aria-haspopup="listbox"]'), 'OneDrive');
     const policy = rows(host)[0]!.querySelector('[data-media-read-policy] [aria-haspopup="listbox"]');
     expect(policy?.textContent).toContain('选择读取策略');
-    await submitForm(host);
+    await click(buttonNamed('开始设置', host));
+    await click(buttonNamed('继续', host));
+    expect(document.activeElement).toBe(policy);
     expect(host.textContent).toContain('请选择媒体读取策略');
     await choose(policy, '正常读取');
     await submitForm(host);
@@ -468,7 +517,7 @@ describe('完成态', () => {
     const entry = [...host.querySelectorAll('a')].find((link) => link.textContent === '进入 Peach');
     expect(entry?.getAttribute('href')).toBe('http://127.0.0.1:8900/?onboarding=1');
     expect(document.activeElement).toBe(entry);
-    const facts = [...host.querySelectorAll('summary')].find((node) => node.textContent === '运行信息');
+    const facts = buttonNamed('运行信息', host);
     expect(facts?.getAttribute('aria-expanded')).toBe('false');
     expect(document.title).toBe('Peach · 设置完成');
   });
@@ -525,7 +574,7 @@ describe('Docker', () => {
     await click(buttonNamed('继续', host)); await settle();
     expect(host.querySelector('h1')?.textContent).toBe('访问与网络');
     expect(radio(host, '只有这台电脑')).toBeUndefined();
-    expect(advanced(host)).toBeUndefined();
+    expect(advanced(host)).toBeNull();
     expect(host.textContent).not.toContain('访问地址：');
     expect(host.querySelector('#access-password')).not.toBeNull();
     await type(host.querySelector<HTMLInputElement>('#access-password'), 'correct-password');

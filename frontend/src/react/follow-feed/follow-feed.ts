@@ -21,6 +21,18 @@ import { queryClient } from '../query';
 import type { FollowJobView } from '../../jobs';
 import { t } from '../../i18n';
 
+const pendingItemWrites = new Set<number>();
+
+export function beginFollowItemWrite(id: number): boolean {
+  if (pendingItemWrites.has(id)) return false;
+  pendingItemWrites.add(id);
+  return true;
+}
+
+export function finishFollowItemWrite(id: number): void {
+  pendingItemWrites.delete(id);
+}
+
 /* ── 地址栏那一组 ── */
 
 /** 状态那一排。已看那一档不摆：看过就归档，要再翻出来是「全部」的事。 */
@@ -50,6 +62,8 @@ export interface FollowView {
   /** 时长两端（秒），同首页的 `dur_min`／`dur_max`；0 是这一端不限。 */
   durMin: number;
   durMax: number;
+  /** 页头查找框的词，服务端按标题、来源名、标签筛；缺省是不筛。 */
+  q?: string;
   sort: FollowSort;
   dir: 'asc' | 'desc';
   /** 服务端随机排序的种子，只在 `sort` 为 `rand` 时进请求。 */
@@ -74,6 +88,7 @@ export function followPageUrl(view: FollowView, offset: number): string {
     + (view.work ? `&work=${csv([view.work])}` : '')
     + (view.durMin ? `&dur_min=${view.durMin}` : '')
     + (view.durMax ? `&dur_max=${view.durMax}` : '')
+    + (view.q ? `&q=${encodeURIComponent(view.q)}` : '')
     + (view.sort !== 'new' ? `&sort=${view.sort}` : '')
     + (view.sort === FOLLOW_RANDOM_SORT ? `&seed=${view.seed}` : '')
     + (view.dir !== 'desc' ? `&dir=${view.dir}` : '');
@@ -429,7 +444,7 @@ export function sortAriaLabel(key: string, label: string, current: string, dir: 
 /* ── 壳递进来的那几样 ── */
 
 /** 署名：名字、圆框里那段头像 HTML、「署名含」那一行。 */
-export interface FollowIdentity { author: string; avatar: string; credited: string; entityName: string }
+export interface FollowIdentity { author: string; avatar: string; credited: string; entityName: string; authorKey?: string }
 
 /** 这一页上下文：卡片与两排的身份、头像读的都是这一版的来源、别名与凭据，不读壳的全局。 */
 export interface FollowContext {
@@ -478,6 +493,7 @@ export interface FollowFeedActions {
   openAuthor(name: string): void;
   /** 多选里的一张：`range` 是 Shift 连选。 */
   toggleSelection(id: number, range: boolean): void;
+  selectRectangle?(ids: number[], add: boolean): void;
   /** 照片墙「仅显示图片」与图片布局两样偏好，壳存起来再推回。 */
   setImagesOnly(on: boolean): void;
   setPhotoLayout(layout: FollowPhotoLayout): void;

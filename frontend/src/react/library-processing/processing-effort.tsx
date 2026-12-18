@@ -1,7 +1,9 @@
 /* Effort 公开演示的三档领域适配；视觉参数与证据登记在 HANDOFF。 */
+import { cx } from '@/utils/cx';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Label, Popover, Slider, SliderThumb, SliderTrack } from 'react-aria-components';
-import { RiArrowDownSLine } from '@remixicon/react';
+import { MenuChevron } from '../components/menu-chevron';
+import { EffortFlow } from '../components/effort-flow';
 import { Button } from '@/components/base/buttons/button';
 import { MENU_POPOVER_SURFACE } from '@/components/base/dropdown/menu-styles';
 import { MenuDialog } from '../components/menu-dialog';
@@ -14,7 +16,7 @@ const LABELS = [t('manage:processingSpeed.low'), t('manage:processingSpeed.stand
 const Snail = spriteGlyph('snail');
 const Lightning = spriteGlyph('zap');
 function DoubleLightning({ className }: { className?: string }) {
-  return <svg className={`processing-effort-double ${className ?? ''}`} aria-hidden="true" viewBox="0 0 30 24"
+  return <svg className={cx('processing-effort-double', className)} aria-hidden="true" viewBox="0 0 30 24"
     fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path transform="translate(7 -1) scale(.85)" d="m12.6 3.279.84-.84A1.5 1.5 0 0 1 15.914 4l-1.883 5.333a.5.5 0 0 0 .472.667H18.5a1.5 1.5 0 0 1 1.061 2.56l-5.56 5.56" />
     <g fill="var(--processing-effort-icon-background,var(--color-background-primary-default))"
@@ -25,24 +27,6 @@ function DoubleLightning({ className }: { className?: string }) {
   </svg>;
 }
 const SPEED_ICONS = [Snail, Lightning, DoubleLightning];
-
-/** 流光只在最高档浮层可见时运行，暂停、后台页及系统减弱动效时静止。 */
-function EffortFlow({ animate }: { animate: boolean }) {
-  const [hidden, setHidden] = useState(document.hidden);
-  useEffect(() => {
-    const changed = () => setHidden(document.hidden);
-    document.addEventListener('visibilitychange', changed);
-    return () => document.removeEventListener('visibilitychange', changed);
-  }, []);
-  return <div aria-hidden="true" data-effort-flow="" data-motion={animate && !hidden ? 'running' : 'paused'}>
-    <svg viewBox="0 0 240 27" preserveAspectRatio="none">
-      <path className="processing-flow-outer" d="M35 13 Q85 8 130 10 Q180 11 240 2 L240 25 Q180 17 130 17 Q80 18 35 13Z" />
-      <path className="processing-flow-middle" d="M60 13 Q120 10 170 12 L240 6 L240 22 Q180 16 130 15 Q95 17 60 13Z" />
-      <path className="processing-flow-core" d="M100 13 Q160 12 240 10 L240 18 Q170 14 100 13Z" />
-    </svg>
-    {Array.from({ length: 12 }, (_, at) => <i key={at} style={{ '--particle-y': `${(at * 7 + 3) % 25}px`, '--particle-delay': `${-at * .13}s` } as CSSProperties} />)}
-  </div>;
-}
 
 export function ProcessingEffort({ value, busy, onChange, animate = true }: {
   value: ProcessingSpeed; busy: boolean; onChange(value: ProcessingSpeed): void; animate?: boolean;
@@ -84,7 +68,7 @@ export function ProcessingMode({ value, busy, onChange, animate = true }: {
       <Button ref={trigger} size="small" variant="secondary"
         aria-label={t('manage:processingSpeed.buttonLabel', { mode: LABELS[index] })}
         aria-haspopup="dialog" aria-expanded={open} aria-disabled={busy}
-        leadingIcon={SPEED_ICONS[index]} trailingIcon={RiArrowDownSLine}
+        leadingIcon={SPEED_ICONS[index]} trailingIcon={MenuChevron}
         onClick={() => { if (!busy) setOpen(!open) }}>{LABELS[index]}</Button>
     </span>
     <Popover triggerRef={trigger} isOpen={open} onOpenChange={setOpen} placement="top start" offset={8} className={MENU_POPOVER_SURFACE}>
